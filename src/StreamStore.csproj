@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<RootNamespace>PowerModels.Persistence</RootNamespace>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<EnablePreviewFeatures>true</EnablePreviewFeatures>
+		<TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+		<IsPackable>true</IsPackable>
+	</PropertyGroup>
+
+	<!-- gRPC server stubs + ASP.NET hosting for the Streams service -->
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+
+	<!-- Global usings the source relies on (provided implicitly by the Web SDK in the original project). -->
+	<ItemGroup>
+		<Using Include="Microsoft.AspNetCore.Builder" />
+		<Using Include="Microsoft.AspNetCore.Hosting" />
+		<Using Include="Microsoft.AspNetCore.Http" />
+		<Using Include="Microsoft.AspNetCore.Routing" />
+		<Using Include="Microsoft.Extensions.Configuration" />
+		<Using Include="Microsoft.Extensions.DependencyInjection" />
+		<Using Include="Microsoft.Extensions.Hosting" />
+		<Using Include="Microsoft.Extensions.Logging" />
+		<Using Include="Microsoft.Extensions.Logging.Console" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Google.Protobuf" Version="3.33.5" />
+		<PackageReference Include="Google.Api.CommonProtos" Version="2.17.0" GeneratePathProperty="true" />
+		<PackageReference Include="Grpc.AspNetCore.Server" Version="2.76.0" />
+		<PackageReference Include="Grpc.Tools" Version="2.78.0">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
+		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.3" />
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.2" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Protobuf Include="protos/api/*.proto"
+		          ProtoRoot="protos/api"
+		          GrpcServices="Server"
+		          AdditionalImportDirs="$(PkgGoogle_Api_CommonProtos)/content/protos;protos/api/" />
+	</ItemGroup>
+
+	<!-- The Streams service and supporting types are internal; expose them to the test project. -->
+	<ItemGroup>
+		<InternalsVisibleTo Include="StreamStore.Tests" />
+	</ItemGroup>
+
+</Project>

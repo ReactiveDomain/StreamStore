@@ -1,0 +1,18 @@
+# Normalize all text files to LF in the repository and the working tree.
+# This makes line endings deterministic regardless of each contributor's
+# core.autocrlf setting and silences "LF will be replaced by CRLF" warnings.
+* text=auto eol=lf
+
+# Explicitly treat common binaries as binary (never normalize / diff as text).
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.pdf    binary
+*.zip    binary
+*.gz     binary
+*.dll    binary
+*.exe    binary
+*.snk    binary
+*.db     binary
