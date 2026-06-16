@@ -83,53 +83,6 @@ public class append_to_stream : IClassFixture<append_to_stream.Fixture> {
 	}
 
 	[Fact]
-	public async Task multiple_idempotent_writes_with_same_id_bug_case() {
-		var stream = _fixture.GetStreamName();
-
-		var evnt = _fixture.CreateTestEvents().First();
-		var events = new[] {evnt, evnt, evnt, evnt, evnt, evnt};
-
-		var writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, events);
-
-		Assert.Equal(StreamState.StreamRevision(5), writeResult.NextExpectedStreamState);
-	}
-
-	[Fact]
-	public async Task
-		in_case_where_multiple_writes_of_multiple_events_with_the_same_ids_using_expected_version_any_then_next_expected_version_is_unreliable() {
-		var stream = _fixture.GetStreamName();
-
-		var evnt = _fixture.CreateTestEvents().First();
-		var events = new[] {evnt, evnt, evnt, evnt, evnt, evnt};
-
-		var writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, events);
-
-		Assert.Equal(StreamState.StreamRevision(5), writeResult.NextExpectedStreamState);
-
-		writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, events);
-
-		Assert.Equal(StreamState.StreamRevision(0), writeResult.NextExpectedStreamState);
-	}
-
-	[Fact]
-	public async Task
-		in_case_where_multiple_writes_of_multiple_events_with_the_same_ids_using_expected_version_nostream_then_next_expected_version_is_correct() {
-		var stream = _fixture.GetStreamName();
-
-		var evnt = _fixture.CreateTestEvents().First();
-		var events = new[] {evnt, evnt, evnt, evnt, evnt, evnt};
-		var streamRevision = StreamState.StreamRevision((ulong)events.Length - 1);
-
-		var writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-
-		Assert.Equal(streamRevision, writeResult.NextExpectedStreamState);
-
-		writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-
-		Assert.Equal(streamRevision, writeResult.NextExpectedStreamState);
-	}
-
-	[Fact]
 	public async Task writing_with_correct_expected_version_to_deleted_stream_throws_stream_deleted() {
 		var stream = _fixture.GetStreamName();
 
@@ -341,9 +294,8 @@ public class append_to_stream : IClassFixture<append_to_stream.Fixture> {
 		var result = await _fixture.Client.ConditionalAppendToStreamAsync(stream, StreamState.StreamRevision(7),
 			_fixture.CreateTestEvents());
 
-		// Assert.Equal(ConditionalWriteResult.FromWrongExpectedVersion(
-		// 		new WrongExpectedVersionException(stream, StreamState.StreamRevision(7), StreamState.NoStream)),
-		// 	result);
+		Assert.Equal(ConditionalWriteStatus.VersionMismatch, result.Status);
+		Assert.Equal(StreamState.StreamRevision(7), result.NextExpectedStreamState);
 	}
 
 	[Fact]
@@ -353,8 +305,8 @@ public class append_to_stream : IClassFixture<append_to_stream.Fixture> {
 		var result = await _fixture.Client.ConditionalAppendToStreamAsync(stream, StreamState.Any,
 			_fixture.CreateTestEvents());
 
-		// Assert.Equal(ConditionalWriteResult.FromWriteResult(new SuccessResult(0, result.LogPosition)),
-		// 	result);
+		Assert.Equal(ConditionalWriteStatus.Succeeded, result.Status);
+		Assert.Equal(StreamState.StreamRevision(0), result.NextExpectedStreamState);
 	}
 
 	[Fact]

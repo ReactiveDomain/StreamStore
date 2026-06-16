@@ -41,8 +41,10 @@ public class SerilogLikeFormatter() : ConsoleFormatter(Name) {
 			textWriter.Write("{");
 			var first = true;
 			foreach (var prop in properties) {
-				if (prop.Key == "{OriginalFormat}") continue;
-				if (!first) textWriter.Write(", ");
+				if (prop.Key == "{OriginalFormat}")
+					continue;
+				if (!first)
+					textWriter.Write(", ");
 				textWriter.Write($"\"{prop.Key}\": \"{prop.Value}\"");
 				first = false;
 			}

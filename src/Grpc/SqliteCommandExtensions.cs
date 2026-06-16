@@ -38,7 +38,8 @@ internal static class SqliteCommandExtensions {
 		}
 
 		private void LogCommand(ILogger logger) {
-			if (!logger.IsEnabled(LogLevel.Trace)) return;
+			if (!logger.IsEnabled(LogLevel.Trace))
+				return;
 			using var scope = logger.BeginScope(GetParameters(command.Parameters));
 			logger.LogTrace("Executing command: {commandText}", command.CommandText);
 		}

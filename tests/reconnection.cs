@@ -2,7 +2,16 @@ using Grpc.Core;
 using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
+
+// This test stops and restarts its server, then requires the client to detect the drop,
+// resubscribe, and redeliver all events within tight (10s) windows. Under the full parallel
+// suite those windows get starved by CPU contention, making it flaky. Placing it in a
+// non-parallel collection runs it on its own so the timing budget is reliable.
+[CollectionDefinition("Sequential", DisableParallelization = true)]
+public class SequentialCollection { }
+
 #pragma warning disable CS8981 // The type name only contains lower-cased ascii characters. Such names may become reserved for the language.
+[Collection("Sequential")]
 public class reconnection : IClassFixture<reconnection.Fixture> {
 #pragma warning restore CS8981 // The type name only contains lower-cased ascii characters. Such names may become reserved for the language.
 	private readonly Fixture _fixture;
@@ -52,10 +61,10 @@ public class reconnection : IClassFixture<reconnection.Fixture> {
 			}
 
 			if (ex is not RpcException {
-				    Status: {
-					    StatusCode: StatusCode.Unavailable
-				    }
-			    }) {
+				Status: {
+					StatusCode: StatusCode.Unavailable
+				}
+			}) {
 				tcs.TrySetException(ex!);
 			} else {
 				Resubscribe();
@@ -67,16 +76,16 @@ public class reconnection : IClassFixture<reconnection.Fixture> {
 					task.ContinueWith(_ => resubscribe.SetResult(_.Result),
 						TaskContinuationOptions.OnlyOnRanToCompletion);
 					task.ContinueWith(_ => {
-							var ex = _.Exception!.GetBaseException();
+						var ex = _.Exception!.GetBaseException();
 
-							if (ex is RpcException {
-								    StatusCode: StatusCode.DeadlineExceeded
-							    }) {
-								Task.Delay(200).ContinueWith(_ => Resubscribe());
-							} else {
-								resubscribe.SetException(_.Exception!.GetBaseException());
-							}
-						},
+						if (ex is RpcException {
+							StatusCode: StatusCode.DeadlineExceeded
+						}) {
+							Task.Delay(200).ContinueWith(_ => Resubscribe());
+						} else {
+							resubscribe.SetException(_.Exception!.GetBaseException());
+						}
+					},
 						TaskContinuationOptions.OnlyOnFaulted);
 				}
 			}
@@ -88,9 +97,9 @@ public class reconnection : IClassFixture<reconnection.Fixture> {
 
 		protected override Task When() => Task.CompletedTask;
 
-		public Fixture() : base() {
-			Settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromMilliseconds(100);
-			Settings.ConnectivitySettings.GossipTimeout = TimeSpan.FromMilliseconds(100);
+		protected override void ConfigureSettings(KurrentDBClientSettings settings) {
+			settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromMilliseconds(100);
+			settings.ConnectivitySettings.GossipTimeout = TimeSpan.FromMilliseconds(100);
 		}
 	}
 }

@@ -113,11 +113,11 @@ public class raw_grpc_live_subscription_probe {
 		var readEvent = evt!.Event;
 		var recorded = readEvent.Event;
 		_output.WriteLine($"WIRE EVENT: outer.CommitPosition={readEvent.CommitPosition} " +
-		                  $"positionCase={readEvent.PositionCase} " +
-		                  $"recorded.CommitPosition={recorded.CommitPosition} " +
-		                  $"recorded.PreparePosition={recorded.PreparePosition} " +
-		                  $"recorded.StreamRevision={recorded.StreamRevision} " +
-		                  $"stream={recorded.StreamIdentifier.StreamName.ToStringUtf8()}");
+						  $"positionCase={readEvent.PositionCase} " +
+						  $"recorded.CommitPosition={recorded.CommitPosition} " +
+						  $"recorded.PreparePosition={recorded.PreparePosition} " +
+						  $"recorded.StreamRevision={recorded.StreamRevision} " +
+						  $"stream={recorded.StreamIdentifier.StreamName.ToStringUtf8()}");
 	}
 
 	private async Task AppendOneEvent(CallInvoker invoker, string stream) {

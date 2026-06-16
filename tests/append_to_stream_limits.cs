@@ -32,9 +32,9 @@ public class append_to_stream_limits : IClassFixture<append_to_stream_limits.Fix
 	}
 
 	public class Fixture : KurrentDBClientFixture {
-		public Fixture() :base() {
+		// Small server limit so the boundary tests build only a handful of tiny events.
+		protected override int MaxAppendSize => append_to_stream_limits.MaxAppendSize;
 
-		}
 		protected override Task Given() => Task.CompletedTask;
 		protected override Task When() => Task.CompletedTask;
 

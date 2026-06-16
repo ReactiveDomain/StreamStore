@@ -33,7 +33,17 @@ public class stream_metadata : IClassFixture<stream_metadata.Fixture> {
 		Assert.Equal(stream, actual.StreamName);
 		Assert.Equal(StreamPosition.Start, actual.MetastreamRevision);
 		Assert.False(actual.StreamDeleted);
-		Assert.Equal("{}", JsonSerializer.Serialize(actual.Metadata));
+
+		// The original KurrentDB test asserts the metadata serializes to "{}" using the client's
+		// internal StreamMetadataJsonConverter. That converter is not visible from the packaged
+		// client, so we assert the same thing through public API: no system properties are set and
+		// the custom metadata is the empty object.
+		Assert.Null(actual.Metadata.MaxCount);
+		Assert.Null(actual.Metadata.MaxAge);
+		Assert.Null(actual.Metadata.TruncateBefore);
+		Assert.Null(actual.Metadata.CacheControl);
+		Assert.Null(actual.Metadata.Acl);
+		Assert.Equal("{}", actual.Metadata.CustomMetadata?.RootElement.GetRawText());
 	}
 
 	[Fact]

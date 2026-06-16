@@ -52,6 +52,29 @@ public static class Constants {
 	public static class EventTypes {
 		// Reserved type ESDB uses for link events (e.g. $et-/$ce- index entries pointing at a source event).
 		public const string LinkTo = "$>";
+
+		// Marker record written when a stream is hard-deleted (tombstoned).
+		public const string StreamDeleted = "$streamDeleted";
+
+		// Event type for the JSON metadata record written to a stream's metastream ($$<stream>).
+		public const string StreamMetadata = "$metadata";
+	}
+
+	public static class Streams {
+		// Prefix identifying a metastream. The metadata for "foo" lives in stream "$$foo".
+		public const string MetastreamPrefix = "$$";
+
+		// TruncateBefore sentinel marking a soft-deleted stream (EventNumber.DeletedStream in ESDB).
+		// A stream is soft-deleted iff its latest metadata's $tb equals this value.
+		public const long DeletedStreamTruncateBefore = long.MaxValue;
+	}
+
+	public static class MetadataKeys {
+		public const string MaxAge = "$maxAge";
+		public const string MaxCount = "$maxCount";
+		public const string TruncateBefore = "$tb";
+		public const string CacheControl = "$cacheControl";
+		public const string Acl = "$acl";
 	}
 
 	public static class Metadata {

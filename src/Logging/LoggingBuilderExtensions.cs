@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging.Console;
 
 namespace PowerModels.Persistence;
 
-internal static class LoggingBuilderExtensions {
+public static class LoggingBuilderExtensions {
 	public static ILoggingBuilder ConfigureLogging(this ILoggingBuilder builder, LogLevel logLevel, string logFormat,
 		string? categoryPrefix = null) {
 		builder

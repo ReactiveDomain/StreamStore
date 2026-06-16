@@ -2,7 +2,6 @@
 // Event Store Ltd licenses this file to you under the Event Store License v2 (see LICENSE.md).
 
 using System.Collections.Concurrent;
-using Microsoft.Data.Sqlite;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -10,12 +9,12 @@ using System.Text;
 using Google.Protobuf;
 using Grpc.Core;
 using KurrentDB.Client;
+using Microsoft.Data.Sqlite;
 using PowerModels.Persistence.Streams;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types;
 using static PowerModels.Persistence.Streams.ReadReq.Types.Options;
+using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types;
 using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.AllOptions;
 using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.StreamOptions;
-using Uuid = KurrentDB.Client.Uuid;
 using RecordedEvent = (
 	PowerModels.Persistence.StreamIdentifier streamName,
 	KurrentDB.Client.Uuid eventId,
@@ -26,6 +25,7 @@ using RecordedEvent = (
 	System.DateTime created,
 	byte[] data,
 	byte[] metadata);
+using Uuid = KurrentDB.Client.Uuid;
 
 // ReSharper disable once CheckNamespace
 namespace PowerModels.Persistence.Grpc;
@@ -52,7 +52,7 @@ partial class Streams {
 		}
 
 		await foreach (var readResponse in Enumerate(streamOptionsCase, countOptionsCase, readDirection,
-			               filterOptionsCase, options, context.CancellationToken)) {
+						   filterOptionsCase, options, context.CancellationToken)) {
 			await responseStream.WriteAsync(readResponse, context.CancellationToken);
 		}
 	}
@@ -74,6 +74,13 @@ partial class Streams {
 		using var connection = _readConnectionFactory();
 		using var command = connection.CreateCommand();
 
+		// Compatibility >= 1 clients expect the FirstStreamPosition / LastStreamPosition control
+		// messages bracketing a stream read; older clients (0) do not.
+		var compatibility = (long)(options.ControlOption?.Compatibility ?? 0);
+
+		// When set, link events ($> type) are resolved to their target event during the read.
+		var resolveLinks = options.ResolveLinks;
+
 		var enumerable = (streamOptionsCase, countOptionsCase, readDirection) switch {
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadStreamForwards(
 				command,
@@ -82,7 +89,7 @@ partial class Streams {
 					RevisionOptionOneofCase.End => -1,
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
-				}, (long)options.Count,
+				}, (long)options.Count, compatibility, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadStreamBackwards(
 				command,
@@ -91,7 +98,7 @@ partial class Streams {
 					RevisionOptionOneofCase.End => -1,
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
-				}, (long)options.Count,
+				}, (long)options.Count, compatibility, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadAllForwards(
 				command,
@@ -99,7 +106,7 @@ partial class Streams {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
-				}, (long)options.Count,
+				}, (long)options.Count, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadAllBackwards(
 				command,
@@ -107,22 +114,29 @@ partial class Streams {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
-				}, (long)options.Count,
+				}, (long)options.Count, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Subscription, ReadDirection.Forwards) =>
 				SubscribeToStream(options.Stream.StreamIdentifier,
 					options.Stream.RevisionOptionCase switch {
 						RevisionOptionOneofCase.End => -1,
-						RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
+						// A subscription only ever carries an explicit revision via FromStream.After(x),
+						// which is EXCLUSIVE: delivery resumes at x + 1. (Plain reads treat the same
+						// revision field as inclusive — see the read branches above.)
+						RevisionOptionOneofCase.Revision => (long)options.Stream.Revision + 1,
 						_ => 0
-					}, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+					}, resolveLinks,
+					filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
 					ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Subscription, ReadDirection.Forwards) => SubscribeToAll(
 				options.All.AllOptionCase switch {
 					AllOptionOneofCase.End => -1,
-					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
+					// A subscription only ever carries an explicit position via FromAll.After(p), which
+					// is EXCLUSIVE: delivery resumes at p + 1. (Plain reads treat the same position
+					// field as inclusive — see the read branches above.)
+					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition + 1,
 					_ => 0
-				}, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				}, resolveLinks, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? options.Filter.CheckpointIntervalMultiplier : 0, ct),
 			_ => throw RpcExceptions.InvalidCombination((streamOptionsCase, countOptionsCase, readDirection,
 				filterOptionsCase))
@@ -133,32 +147,100 @@ partial class Streams {
 		}
 	}
 
-	private static ReadResp ConvertToReadResp(RecordedEvent re) {
+	private static ReadResp.Types.ReadEvent.Types.RecordedEvent ToRecordedEvent(RecordedEvent re) {
 		Span<long> msbLsb = MemoryMarshal.Cast<Uuid, long>(MemoryMarshal.CreateSpan(ref re.eventId, 1));
-		return new ReadResp {
+		return new() {
+			StreamIdentifier = re.streamName,
+			Id = new() {
+				Structured = new() {
+					MostSignificantBits = msbLsb[1],
+					LeastSignificantBits = msbLsb[0],
+				}
+			},
+			Data = ByteString.CopyFrom(re.data),
+			CustomMetadata = ByteString.CopyFrom(re.metadata),
+			StreamRevision = re.eventNumber,
+			CommitPosition = re.position,
+			PreparePosition = re.position,
+			Metadata = {
+				[Constants.Metadata.Type] = re.eventType,
+				[Constants.Metadata.Created] = (re.created - DateTime.UnixEpoch).Ticks.ToString(),
+				[Constants.Metadata.ContentType] = re.contentType
+			},
+		};
+	}
+
+	private static ReadResp ConvertToReadResp(RecordedEvent re) =>
+		new() {
 			Event = new() {
 				CommitPosition = re.position,
-				Event = new() {
-					StreamIdentifier = re.streamName,
-					Id = new() {
-						Structured = new() {
-							MostSignificantBits = msbLsb[1],
-							LeastSignificantBits = msbLsb[0],
-						}
-					},
-					Data = ByteString.CopyFrom(re.data),
-					CustomMetadata = ByteString.CopyFrom(re.metadata),
-					StreamRevision = re.eventNumber,
-					CommitPosition = re.position,
-					PreparePosition = re.position,
-					Metadata = {
-						[Constants.Metadata.Type] = re.eventType,
-						[Constants.Metadata.Created] = (re.created - DateTime.UnixEpoch).Ticks.ToString(),
-						[Constants.Metadata.ContentType] = re.contentType
-					},
-				}
+				Event = ToRecordedEvent(re)
 			}
 		};
+
+	// Builds a ReadResp for a resolved link event: the link is always present, the target event is
+	// included only when it resolved (target stream existing, not deleted, and the revision visible).
+	// An unresolved link yields Event == null, which the client surfaces as IsResolved == false.
+	private static ReadResp ConvertToResolvedReadResp(RecordedEvent? target, RecordedEvent link) =>
+		new() {
+			Event = new() {
+				CommitPosition = link.position,
+				Link = ToRecordedEvent(link),
+				Event = target is { } resolved ? ToRecordedEvent(resolved) : null
+			}
+		};
+
+	// Resolves a link event body of the form "{eventNumber}@{streamName}" to the target recorded
+	// event, or null when the target stream is deleted/soft-deleted or the revision is truncated or
+	// absent. Uses its own command/connection so it can run while the outer read reader is open.
+	private RecordedEvent? ResolveLink(SqliteCommand command, byte[] linkData) {
+		var text = Encoding.UTF8.GetString(linkData);
+		var at = text.IndexOf('@');
+		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var eventNumber)) {
+			return null;
+		}
+
+		var targetOriginalName = text[(at + 1)..];
+		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
+
+		if (IsStreamDeleted(command, targetName)) {
+			return null;
+		}
+
+		var lastVersion = GetStreamVersion(command, targetName);
+		var (minVisible, softDeleted) = GetReadVisibility(command, targetName, lastVersion);
+		if (softDeleted || eventNumber < minVisible || eventNumber > lastVersion) {
+			return null;
+		}
+
+		command.CommandText =
+			// language=SQLite
+			"""
+			SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.stream_version = @version
+			LIMIT 1;
+			""";
+		command.Parameters.Add(new SqliteParameter("@id", targetName.HashedName));
+		command.Parameters.Add(new SqliteParameter("@version", eventNumber));
+
+		using var reader = command.ExecuteReaderLogged(_logger);
+		command.Parameters.Clear();
+
+		if (!reader.Read()) {
+			return null;
+		}
+
+		return (
+			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(targetOriginalName) },
+			Uuid.FromGuid(new Guid(reader.GetFieldValue<byte[]>(0))),
+			(ulong)reader.GetInt64(1),
+			(ulong)reader.GetInt64(2),
+			reader.GetString(3),
+			reader.GetString(4),
+			reader.GetDateTime(5),
+			(byte[])reader.GetValue(6),
+			(byte[])reader.GetValue(7));
 	}
 
 	private readonly record struct StreamName(string OriginalName, string HashedName) {
@@ -201,13 +283,39 @@ partial class Streams {
 		return (builder.ToString(), parameters);
 	}
 
+	private bool IsStreamDeleted(SqliteCommand command, StreamName streamName) {
+		command.CommandText =
+			// language=SQLite
+			"SELECT deleted FROM streams WHERE id = @id";
+		command.Parameters.Add(new SqliteParameter("@id", streamName.HashedName));
+		var deleted = command.ExecuteScalarLogged(_logger) is long d && d != 0;
+		command.Parameters.Clear();
+		return deleted;
+	}
+
 	private async IAsyncEnumerable<ReadResp> ReadStreamForwards(SqliteCommand command,
 		StreamIdentifier streamIdentifier, long start,
-		long count, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		long count, long compatibility, bool resolveLinks, IEventFilter? filter,
+		[EnumeratorCancellation] CancellationToken ct) {
 		var streamName = StreamName.Create(streamIdentifier.StreamName);
 
 		using var transaction = command.Connection!.BeginTransaction(deferred: true);
 		command.Transaction = transaction;
+
+		// Link resolution issues lookups while the main reader is open, so it needs its own connection.
+		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
+		using var resolveCommand = resolveConnection?.CreateCommand();
+
+		// A hard-deleted (tombstoned) stream surfaces as an error, not as an empty/not-found result.
+		if (IsStreamDeleted(command, streamName)) {
+			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+		}
+
+		// Hide events below the stream's visible window ($tb / $maxCount).
+		var lastVersion = GetStreamVersion(command, streamName);
+		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
+		var requestedStart = start == -1 ? long.MaxValue : start;
+		var effectiveStart = Math.Max(requestedStart, minVisible);
 
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
@@ -220,7 +328,7 @@ partial class Streams {
 			 LIMIT @count;
 			 """;
 		command.Parameters.Add(new SqliteParameter("@id", streamName.HashedName));
-		command.Parameters.Add(new SqliteParameter("@start", start == -1 ? long.MaxValue : start));
+		command.Parameters.Add(new SqliteParameter("@start", effectiveStart));
 		command.Parameters.Add(new SqliteParameter("@count", count));
 		command.Parameters.AddRange(extraParameters);
 
@@ -228,14 +336,25 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		if (!reader.HasRows) {
-			yield return new ReadResp {
-				StreamNotFound = new() { StreamIdentifier = streamIdentifier }
-			};
+			// A soft-deleted stream, or one that never had events, is not-found. A stream that has
+			// events but whose entire visible window is truncated reads as an empty (existing) stream.
+			if (softDeleted || lastVersion < 0) {
+				yield return new ReadResp {
+					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
+				};
+			}
+
 			yield break;
 		}
 
+		// Truncation ($tb / $maxCount) skipped events at or before the requested start: announce the
+		// first surviving revision so the client surfaces a FirstStreamPosition control message.
+		if (compatibility >= 1 && requestedStart < minVisible) {
+			yield return new ReadResp { FirstStreamPosition = (ulong)minVisible };
+		}
+
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			yield return ConvertToReadResp((
+			RecordedEvent re = (
 				streamIdentifier,
 				Uuid.FromGuid(new Guid(reader.GetFieldValue<byte[]>(0))),
 				(ulong)reader.GetInt64(1),
@@ -244,19 +363,42 @@ partial class Streams {
 				reader.GetString(4),
 				reader.GetDateTime(5),
 				(byte[])reader.GetValue(6),
-				(byte[])reader.GetValue(7)));
+				(byte[])reader.GetValue(7));
+
+			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
+		}
+
+		// The stream's current last revision, emitted after the events for compatibility >= 1 clients.
+		if (compatibility >= 1) {
+			yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 		}
 	}
 
 	private async IAsyncEnumerable<ReadResp> ReadStreamBackwards(SqliteCommand command,
 		StreamIdentifier streamIdentifier, long start,
-		long count, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		long count, long compatibility, bool resolveLinks, IEventFilter? filter,
+		[EnumeratorCancellation] CancellationToken ct) {
 		var streamName = StreamName.Create(streamIdentifier.StreamName);
 
 		using var transaction = command.Connection!.BeginTransaction(deferred: true);
 		command.Transaction = transaction;
+
+		// Link resolution issues lookups while the main reader is open, so it needs its own connection.
+		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
+		using var resolveCommand = resolveConnection?.CreateCommand();
+
+		// A hard-deleted (tombstoned) stream surfaces as an error, not as an empty/not-found result.
+		if (IsStreamDeleted(command, streamName)) {
+			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+		}
+
+		// Hide events below the stream's visible window ($tb / $maxCount).
+		var lastVersion = GetStreamVersion(command, streamName);
+		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
 
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 
@@ -265,12 +407,13 @@ partial class Streams {
 			$"""
 			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-			 WHERE (s.id = @id AND m.stream_version <= @start){optionalWhereClause}
+			 WHERE (s.id = @id AND m.stream_version <= @start AND m.stream_version >= @minVisible){optionalWhereClause}
 			 ORDER BY stream_version DESC
 			 LIMIT @count;
 			 """;
 		command.Parameters.Add(new SqliteParameter("@id", streamName.HashedName));
 		command.Parameters.Add(new SqliteParameter("@start", start == -1 ? long.MaxValue : start));
+		command.Parameters.Add(new SqliteParameter("@minVisible", minVisible));
 		command.Parameters.Add(new SqliteParameter("@count", count));
 		command.Parameters.AddRange(extraParameters);
 
@@ -278,14 +421,19 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		if (!reader.HasRows) {
-			yield return new ReadResp {
-				StreamNotFound = new() { StreamIdentifier = streamIdentifier }
-			};
+			// A soft-deleted stream, or one that never had events, is not-found. A stream that has
+			// events but whose entire visible window is truncated reads as an empty (existing) stream.
+			if (softDeleted || lastVersion < 0) {
+				yield return new ReadResp {
+					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
+				};
+			}
+
 			yield break;
 		}
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			yield return ConvertToReadResp((
+			RecordedEvent re = (
 				streamIdentifier,
 				Uuid.FromGuid(new Guid(reader.GetFieldValue<byte[]>(0))),
 				(ulong)reader.GetInt64(1),
@@ -294,17 +442,33 @@ partial class Streams {
 				reader.GetString(4),
 				reader.GetDateTime(5),
 				(byte[])reader.GetValue(6),
-				(byte[])reader.GetValue(7)));
+				(byte[])reader.GetValue(7));
+
+			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
+		}
+
+		// The stream's current last revision, emitted after the events for compatibility >= 1 clients.
+		if (compatibility >= 1) {
+			yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 		}
 	}
 
 	private async IAsyncEnumerable<ReadResp> ReadAllForwards(SqliteCommand command, long start, long count,
-		IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		bool resolveLinks, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
 		using var transaction = command.Connection!.BeginTransaction(deferred: true);
 		command.Transaction = transaction;
 
+		// Link resolution issues lookups while the main reader is open, so it needs its own connection.
+		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
+		using var resolveCommand = resolveConnection?.CreateCommand();
+
+		// $all contains the $et-/$ce- index streams: projections are always on in this system, so the
+		// $by_event_type / $by_category link events are part of the log just like in ESDB with the
+		// system projections running. They carry the reserved "$>" type and resolve to their targets.
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		// language=SQLite
 		command.CommandText =
@@ -312,7 +476,7 @@ partial class Streams {
 			 SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
 			        m.data, m.metadata
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-			 WHERE m.position >= @start AND s.id_original NOT LIKE '$et-%' AND s.id_original NOT LIKE '$ce-%'{optionalWhereClause}
+			 WHERE m.position >= @start{optionalWhereClause}
 			 ORDER BY m.position
 			 LIMIT @count;
 			 """;
@@ -324,7 +488,7 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			yield return ConvertToReadResp((
+			RecordedEvent re = (
 				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(reader.GetString(0)) },
 				Uuid.FromGuid(new Guid(reader.GetFieldValue<byte[]>(1))),
 				(ulong)reader.GetInt64(2),
@@ -333,24 +497,35 @@ partial class Streams {
 				reader.GetString(5),
 				reader.GetDateTime(6),
 				(byte[])reader.GetValue(7),
-				(byte[])reader.GetValue(8)));
+				(byte[])reader.GetValue(8));
+
+			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
 		}
 	}
 
 	private async IAsyncEnumerable<ReadResp> ReadAllBackwards(SqliteCommand command, long start, long count,
-		IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		bool resolveLinks, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
 		using var transaction = command.Connection!.BeginTransaction(deferred: true);
 		command.Transaction = transaction;
 
+		// Link resolution issues lookups while the main reader is open, so it needs its own connection.
+		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
+		using var resolveCommand = resolveConnection?.CreateCommand();
+
+		// $all contains the $et-/$ce- index streams: projections are always on in this system, so the
+		// $by_event_type / $by_category link events are part of the log just like in ESDB with the
+		// system projections running. They carry the reserved "$>" type and resolve to their targets.
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		// language=SQLite
 		command.CommandText = $"""
-		                       SELECT s.id_internal, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
+		                       SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
 		                              m.data, m.metadata
 		                       FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-		                       WHERE m.position <= @start AND s.id_original NOT LIKE '$et-%' AND s.id_original NOT LIKE '$ce-%'{optionalWhereClause}
+		                       WHERE m.position <= @start{optionalWhereClause}
 		                       ORDER BY m.position DESC
 		                       LIMIT @count;
 		                       """;
@@ -362,7 +537,7 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			yield return ConvertToReadResp((
+			RecordedEvent re = (
 				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(reader.GetString(0)) },
 				Uuid.FromGuid(new Guid(reader.GetFieldValue<byte[]>(1))),
 				(ulong)reader.GetInt64(2),
@@ -371,7 +546,11 @@ partial class Streams {
 				reader.GetString(5),
 				reader.GetDateTime(6),
 				(byte[])reader.GetValue(7),
-				(byte[])reader.GetValue(8)));
+				(byte[])reader.GetValue(8));
+
+			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
 		}
@@ -380,7 +559,7 @@ partial class Streams {
 	private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _subscriptions = [];
 
 	private async IAsyncEnumerable<ReadResp> SubscribeToStream(StreamIdentifier streamIdentifier,
-		long start,
+		long start, bool resolveLinks,
 		IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
 		bool caughtUp = false;
 
@@ -426,7 +605,7 @@ partial class Streams {
 				using (var connection = _readConnectionFactory())
 				using (var command = connection.CreateCommand()) {
 					await foreach (var readResp in
-					               ReadStreamForwards(command, streamIdentifier, start, long.MaxValue, filter, ct)) {
+								   ReadStreamForwards(command, streamIdentifier, start, long.MaxValue, 0, resolveLinks, filter, ct)) {
 						if (ct.IsCancellationRequested) {
 							yield break;
 						}
@@ -480,7 +659,7 @@ partial class Streams {
 		};
 	}
 
-	private async IAsyncEnumerable<ReadResp> SubscribeToAll(long start,
+	private async IAsyncEnumerable<ReadResp> SubscribeToAll(long start, bool resolveLinks,
 		IEventFilter? filter, uint checkpointInterval, [EnumeratorCancellation] CancellationToken ct) {
 		bool caughtUp = false;
 
@@ -517,7 +696,7 @@ partial class Streams {
 			while (true) {
 				using (var connection = _readConnectionFactory())
 				using (var command = connection.CreateCommand()) {
-					await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, filter, ct)) {
+					await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks, filter, ct)) {
 						if (ct.IsCancellationRequested) {
 							yield break;
 						}

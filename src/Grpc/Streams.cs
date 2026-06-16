@@ -8,7 +8,7 @@ using PowerModels.Persistence.Streams;
 // ReSharper disable once CheckNamespace
 namespace PowerModels.Persistence.Grpc;
 
-internal partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBase, IDisposable {
+public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBase, IDisposable {
 	private const string EventTypeNamespace = "3A7AA7B9-8DD8-4E30-B7FF-D48119160A74";
 	private const string CategoryNamespace = "B1F3E8C7-9F2B-4C1A-9C0B-5D2E6F8A9C3D";
 
@@ -48,7 +48,7 @@ internal partial class Streams : PowerModels.Persistence.Streams.Streams.Streams
 	});
 
 	public Streams(FileInfo databaseFile, ISystemClock systemClock, ILogger<Streams> logger,
-		int maxAppendSize = 16 * 1024 * 1024,
+		int maxAppendSize = 4 * 1024 * 1024,
 		int maxEventSize = 1024 * 1024) {
 		_logger = logger;
 		_systemClock = systemClock;
@@ -93,14 +93,14 @@ internal partial class Streams : PowerModels.Persistence.Streams.Streams.Streams
 		await foreach (var message in _writes.Reader.ReadAllAsync(_cts.Token)) {
 			try {
 				switch (message) {
-					case WriteMessage.Append (var streamName, var expectedVersion, var events, var responseTcs):
+					case WriteMessage.Append(var streamName, var expectedVersion, var events, var responseTcs):
 						try {
 							responseTcs.TrySetResult(AppendToStreamInternal(streamName, expectedVersion, events));
 						} catch (Exception ex) {
 							_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
 							if (ex is SqliteException {
-								    SqliteErrorCode: 19 // UNIQUE constraint failed
-							    }) {
+								SqliteErrorCode: 19 // UNIQUE constraint failed
+							}) {
 								responseTcs.TrySetException(RpcExceptions.WrongExpectedVersion("append",
 									streamName.ToString(), expectedVersion));
 							} else {
@@ -109,11 +109,20 @@ internal partial class Streams : PowerModels.Persistence.Streams.Streams.Streams
 						}
 
 						break;
-					case WriteMessage.Delete (var streamName, var expectedVersion, var responseTcs):
+					case WriteMessage.Delete(var streamName, var expectedVersion, var responseTcs):
 						try {
 							responseTcs.TrySetResult(DeleteStreamInternal(streamName, expectedVersion));
 						} catch (Exception ex) {
 							_logger.LogError(ex, "Could not delete stream {streamName}", streamName);
+							responseTcs.TrySetException(ex);
+						}
+
+						break;
+					case WriteMessage.Tombstone(var streamName, var expectedVersion, var responseTcs):
+						try {
+							responseTcs.TrySetResult(TombstoneStreamInternal(streamName, expectedVersion));
+						} catch (Exception ex) {
+							_logger.LogError(ex, "Could not tombstone stream {streamName}", streamName);
 							responseTcs.TrySetException(ex);
 						}
 
@@ -201,6 +210,7 @@ internal partial class Streams : PowerModels.Persistence.Streams.Streams.Streams
 				    id_internal             integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
 				    version                 integer     NOT NULL DEFAULT -1 CHECK (version >= -1),
 				    position                integer     NOT NULL DEFAULT -1,
+				    deleted                 integer     NOT NULL DEFAULT 0,
 				    max_age                 integer     NULL,
 				    max_count               integer     NULL
 				);
@@ -239,6 +249,11 @@ internal partial class Streams : PowerModels.Persistence.Streams.Streams.Streams
 			StreamName StreamName,
 			long ExpectedVersion,
 			TaskCompletionSource<DeleteResp> ResponseTcs) : WriteMessage;
+
+		public record Tombstone(
+			StreamName StreamName,
+			long ExpectedVersion,
+			TaskCompletionSource<TombstoneResp> ResponseTcs) : WriteMessage;
 
 		public record TakeBackup(FileInfo BackupFile, TaskCompletionSource ResponseTcs) : WriteMessage;
 

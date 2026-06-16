@@ -12,24 +12,31 @@ partial class Streams {
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		var connection = _writeConnection.State == ConnectionState.Closed
+		// VACUUM INTO cannot run inside a transaction, so issue it directly. It runs on the single-writer
+		// connection (this executes on the write loop, which owns it); if writes were stopped and the
+		// connection is closed, open a throwaway connection to the same file for the duration of the backup.
+		var reopened = _writeConnection.State == ConnectionState.Closed;
+		var connection = reopened
 			? new SqliteConnection(_writeConnection.ConnectionString)
 			: _writeConnection;
 		try {
-			connection.Open();
-			using var transaction = _writeConnection.BeginTransaction(IsolationLevel.Serializable);
+			if (reopened) {
+				connection.Open();
+			}
+
 			using var command = new SqliteCommand {
-				Connection = _writeConnection, Transaction = transaction,
+				Connection = connection,
 				CommandText =
-					"""
-					VACUUM INTO @backupFile
-					""",
+					// language=SQLite
+					"VACUUM INTO @backupFile",
 				Parameters = {
 					new SqliteParameter("@backupFile", backupFile.FullName)
 				}
 			};
+
+			command.ExecuteNonQueryLogged(_logger);
 		} finally {
-			if (_writeConnection.State == ConnectionState.Closed) {
+			if (reopened) {
 				connection.Dispose();
 			}
 		}

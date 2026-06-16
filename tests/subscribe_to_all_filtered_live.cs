@@ -8,7 +8,7 @@ public class subscribe_to_all_filtered_live : IAsyncLifetime {
 		_fixture = new Fixture();
 	}
 
-	public static IEnumerable<object[]> FilterCases() => Filters.All.Select(filter => new object[] {filter});
+	public static IEnumerable<object[]> FilterCases() => Filters.All.Select(filter => new object[] { filter });
 
 	[Theory, MemberData(nameof(FilterCases))]
 	public async Task does_not_read_all_events_but_keep_listening_to_new_ones(string filterName) {

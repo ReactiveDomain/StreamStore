@@ -81,7 +81,7 @@ public class client_logging_subscription_probe : IAsyncDisposable {
 			new[] { new EventData(Uuid.NewUuid(), "test-type", "{\"x\":2}"u8.ToArray()) });
 
 		var completed = await Task.WhenAny(appeared.Task, Task.Delay(TimeSpan.FromSeconds(5)));
-		_output.WriteLine($"RESULT: stream delivered={(completed == appeared.Task ? appeared.Task.Result.ToString() : "NONE")}");
+		_output.WriteLine($"RESULT: stream delivered={(completed == appeared.Task ? (await appeared.Task).ToString() : "NONE")}");
 		Assert.True(completed == appeared.Task, "stream live event not surfaced");
 	}
 

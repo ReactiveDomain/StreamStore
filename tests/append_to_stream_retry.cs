@@ -1,4 +1,4 @@
-﻿using Grpc.Core;
+using Grpc.Core;
 using KurrentDB.Client;
 using Polly;
 
@@ -47,9 +47,8 @@ public class append_to_stream_retry : IClassFixture<append_to_stream_retry.Fixtu
 	}
 
 	public class Fixture : KurrentDBClientFixture {
-		public Fixture() {
-			Settings.ConnectivitySettings.MaxDiscoverAttempts = 2;
-		}
+		// Fail fast when the server is stopped instead of retrying discovery for a long time.
+		protected override int MaxDiscoverAttempts => 2;
 
 		protected override Task Given() => Task.CompletedTask;
 		protected override Task When() => Task.CompletedTask;
