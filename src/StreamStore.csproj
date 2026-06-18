@@ -50,7 +50,7 @@
 
 	<!-- The Streams service and supporting types are internal; expose them to the test project. -->
 	<ItemGroup>
-		<InternalsVisibleTo Include="StreamStore.Tests" />
+		<InternalsVisibleTo Include="GrpcApiTests" />
 	</ItemGroup>
 
 </Project>

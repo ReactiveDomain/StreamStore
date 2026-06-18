@@ -26,15 +26,8 @@
 		<PackageReference Include="coverlet.collector" Version="10.0.0" />
 	</ItemGroup>
 
-	<!-- StreamStoreConnection.Tests and BackupTests are separate projects nested under tests/; exclude
-	     their sources from this project's default **/*.cs glob so they are not double-compiled. -->
 	<ItemGroup>
-		<Compile Remove="StreamStoreConnection.Tests/**/*.cs" />
-		<Compile Remove="BackupTests/**/*.cs" />
-	</ItemGroup>
-
-	<ItemGroup>
-		<ProjectReference Include="../src/StreamStore.csproj" />
+		<ProjectReference Include="../../src/StreamStore.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
