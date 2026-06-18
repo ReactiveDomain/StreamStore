@@ -247,7 +247,12 @@ partial class Streams {
 		public static StreamName Create(ByteString value) =>
 			new(value.ToStringUtf8(), BitConverter.ToString(SHA1.HashData(value.Span)));
 
-		public string Category { get; } = OriginalName.Split('-')[^1];
+		// Category for the $ce- projection: the stream id up to (not including) the LAST '-', matching
+		// KurrentDB's default $by_category projection (StreamCategoryExtractorByLastSeparator). e.g.
+		// "unittest.testAggregate-<id>" -> "unittest.testAggregate". (Previously this took the segment
+		// AFTER the last '-', i.e. the aggregate id, which mis-keyed every $ce- stream.)
+		public string Category { get; } =
+			OriginalName.LastIndexOf('-') > 0 ? OriginalName[..OriginalName.LastIndexOf('-')] : OriginalName;
 	}
 
 	private (string?, SqliteParameter[]) Filter(IEventFilter? filter) {
@@ -614,7 +619,11 @@ partial class Streams {
 							case ReadResp.ContentOneofCase.StreamNotFound:
 								continue;
 							case ReadResp.ContentOneofCase.Event:
-								start = (long)readResp.Event.Event.StreamRevision + 1;
+								// Resume at the OriginalEvent's revision: the LINK's position in the subscribed
+								// stream for a resolved link ($ce-/$et-), else the event's own. (ReadResp.OriginalEvent
+								// => Link ?? Event in KurrentDB; subscriptions resume by OriginalEventNumber.) Using the
+								// resolved target's revision here would rewind the cursor and re-deliver in a loop.
+								start = (long)(readResp.Event.Link ?? readResp.Event.Event).StreamRevision + 1;
 								break;
 						}
 

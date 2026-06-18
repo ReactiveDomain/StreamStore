@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+	<!-- Web SDK so the fixture can host the database gRPC Streams service in-process (the "web DB")
+	     and point ReactiveDomain's IStreamStoreConnection conformance suite, via the
+	     KurrentDBConnectionWrapper, at it. The RD test classes themselves are copied in (xunit only
+	     discovers tests in this assembly, not in the referenced ReactiveDomain.Testing package); the
+	     helper types they use (TestAggregate, AssertEx, MockStreamStoreConnection, StreamReader,
+	     ProjectedEvent, TryConfirmStream) resolve from the packages below. -->
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<EnablePreviewFeatures>true</EnablePreviewFeatures>
+		<IsPackable>false</IsPackable>
+		<IsTestProject>true</IsTestProject>
+		<RootNamespace>PowerModels.Persistence.Tests</RootNamespace>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.6.0" />
+		<PackageReference Include="ReactiveDomain" Version="0.14.2" />
+		<PackageReference Include="ReactiveDomain.Testing" Version="0.14.2" />
+		<PackageReference Include="System.Reactive" Version="6.1.0" />
+		<PackageReference Include="xunit" Version="2.9.3" />
+		<PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+			<PrivateAssets>all</PrivateAssets>
+		</PackageReference>
+		<PackageReference Include="coverlet.collector" Version="10.0.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Using Include="Xunit" />
+	</ItemGroup>
+
+	<!-- The database gRPC library: lets the fixture construct and host PowerModels.Persistence.Grpc.Streams. -->
+	<ItemGroup>
+		<ProjectReference Include="../../src/StreamStore.csproj" />
+	</ItemGroup>
+
+</Project>

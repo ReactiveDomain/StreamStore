@@ -48,7 +48,7 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 	});
 
 	public Streams(FileInfo databaseFile, ISystemClock systemClock, ILogger<Streams> logger,
-		int maxAppendSize = 4 * 1024 * 1024,
+		int maxAppendSize = 16 * 1024 * 1024,
 		int maxEventSize = 1024 * 1024) {
 		_logger = logger;
 		_systemClock = systemClock;

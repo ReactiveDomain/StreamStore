@@ -4,5 +4,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/StreamStore.Tests.csproj" />
+    <Project Path="tests/StreamStoreConnection.Tests/StreamStoreConnection.Tests.csproj" />
   </Folder>
 </Solution>
