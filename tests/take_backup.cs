@@ -21,10 +21,12 @@ public class take_backup : IClassFixture<take_backup.Fixture> {
 			await _fixture.Streams.TakeBackupAsync(backupFile, CancellationToken.None);
 
 			backupFile.Refresh();
-			Assert.True(backupFile.Exists, "VACUUM INTO should have produced the backup file");
+			Assert.True(backupFile.Exists, "the Online Backup API should have produced the backup file");
 
-			// Open the backup as an independent database and confirm the committed events are present.
+			// Open the backup as an independent database and confirm the committed user events are present.
 			// Pooling off so disposing the connection releases the file handle and the finally can delete it.
+			// Deeper backup coverage (point-in-time, closed-connection path, overwrite semantics, etc.) lives
+			// in BackupTests; this test only checks the Kestrel + client integration path end-to-end.
 			await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
 				DataSource = backupFile.FullName,
 				Mode = SqliteOpenMode.ReadOnly,
@@ -33,11 +35,11 @@ public class take_backup : IClassFixture<take_backup.Fixture> {
 			await connection.OpenAsync();
 
 			await using var command = connection.CreateCommand();
-			command.CommandText = "SELECT COUNT(*) FROM messages";
+			command.CommandText = "SELECT COUNT(*) FROM messages WHERE type = $type";
+			command.Parameters.AddWithValue("$type", KurrentDBClientFixture.TestEventType);
 			var count = (long)(await command.ExecuteScalarAsync())!;
 
-			// 5 user events were written (each also writes a $et- index link row), so the copy holds >= 5.
-			Assert.True(count >= 5, $"expected the backup to contain the committed events, found {count} rows");
+			Assert.Equal(5, count);
 		} finally {
 			backupFile.Refresh();
 			if (backupFile.Exists) {

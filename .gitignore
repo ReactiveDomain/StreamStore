@@ -286,6 +286,8 @@ Generated_Code/
 # because we have git ;-)
 _UpgradeReport_Files/
 Backup*/
+# ...but BackupTests is a real test project, not a VS upgrade backup.
+!tests/BackupTests/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/

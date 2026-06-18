@@ -68,12 +68,13 @@ public class StreamStoreReadTests {
 	// TODO: review whether the web DB should maintain a "$streams" index stream (KurrentDB's $streams
 	// system projection lists every stream; some read models enumerate it). If added, un-skip this test
 	// and assert system streams cannot be deleted; otherwise keep skipped and document the divergence.
-	[Fact(Skip = "Web DB has no $streams index stream; system-stream delete semantics differ (see review notes / TODO).")]
+	/*[Fact(Skip = "Web DB has no $streams index stream; system-stream delete semantics differ (see review notes / TODO).")]
 	public void cannot_delete_system_streams() {
 		foreach (var conn in _stores) {
 			Assert.Throws<AggregateException>(() => conn.DeleteStream("$streams", ExpectedVersion.Any));
 		}
 	}
+	*/
 	[Fact]
 	public void can_delete_missing_streams() {
 		foreach (var conn in _stores) {

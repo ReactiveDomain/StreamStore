@@ -606,34 +606,43 @@ partial class Streams {
 			// A fresh read connection is opened for each catch-up pass: a long-lived SQLite read
 			// connection can stay pinned to the snapshot it observed on its first read, so reusing one
 			// connection would never surface events committed after the subscription started.
+			// Drain every event already in the log before parking on the wake handle. Writes that land
+			// while this iterator is delivering a batch coalesce into a single Release(); re-reading until
+			// empty ensures nothing committed during delivery is missed before we sleep.
 			while (true) {
-				using (var connection = _readConnectionFactory())
-				using (var command = connection.CreateCommand()) {
-					await foreach (var readResp in
-								   ReadStreamForwards(command, streamIdentifier, start, long.MaxValue, 0, resolveLinks, filter, ct)) {
-						if (ct.IsCancellationRequested) {
-							yield break;
-						}
+				bool deliveredAny;
+				do {
+					deliveredAny = false;
+					using (var connection = _readConnectionFactory())
+					using (var command = connection.CreateCommand()) {
+						await foreach (var readResp in
+									   ReadStreamForwards(command, streamIdentifier, start, long.MaxValue, 0, resolveLinks,
+										   filter, ct)) {
+							if (ct.IsCancellationRequested) {
+								yield break;
+							}
 
-						switch (readResp.ContentCase) {
-							case ReadResp.ContentOneofCase.StreamNotFound:
-								continue;
-							case ReadResp.ContentOneofCase.Event:
-								// Resume at the OriginalEvent's revision: the LINK's position in the subscribed
-								// stream for a resolved link ($ce-/$et-), else the event's own. (ReadResp.OriginalEvent
-								// => Link ?? Event in KurrentDB; subscriptions resume by OriginalEventNumber.) Using the
-								// resolved target's revision here would rewind the cursor and re-deliver in a loop.
-								start = (long)(readResp.Event.Link ?? readResp.Event.Event).StreamRevision + 1;
-								break;
-						}
+							switch (readResp.ContentCase) {
+								case ReadResp.ContentOneofCase.StreamNotFound:
+									continue;
+								case ReadResp.ContentOneofCase.Event:
+									deliveredAny = true;
+									// Resume at the OriginalEvent's revision: the LINK's position in the subscribed
+									// stream for a resolved link ($ce-/$et-), else the event's own. (ReadResp.OriginalEvent
+									// => Link ?? Event in KurrentDB; subscriptions resume by OriginalEventNumber.) Using the
+									// resolved target's revision here would rewind the cursor and re-deliver in a loop.
+									start = (long)(readResp.Event.Link ?? readResp.Event.Event).StreamRevision + 1;
+									break;
+							}
 
-						yield return readResp;
+							yield return readResp;
+						}
 					}
-				}
 
-				if (ct.IsCancellationRequested) {
-					yield break;
-				}
+					if (ct.IsCancellationRequested) {
+						yield break;
+					}
+				} while (deliveredAny);
 
 				if (!caughtUp) {
 					if (_logger.IsEnabled(LogLevel.Trace)) {
@@ -702,25 +711,33 @@ partial class Streams {
 			// A fresh read connection is opened for each catch-up pass: a long-lived SQLite read
 			// connection can stay pinned to the snapshot it observed on its first read, so reusing one
 			// connection would never surface events committed after the subscription started.
+			// Drain every event already in the log before parking on the wake handle. Writes that land
+			// while this iterator is delivering a batch coalesce into a single Release(); re-reading until
+			// empty ensures nothing committed during delivery is missed before we sleep.
 			while (true) {
-				using (var connection = _readConnectionFactory())
-				using (var command = connection.CreateCommand()) {
-					await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks, filter, ct)) {
-						if (ct.IsCancellationRequested) {
-							yield break;
-						}
+				bool deliveredAny;
+				do {
+					deliveredAny = false;
+					using (var connection = _readConnectionFactory())
+					using (var command = connection.CreateCommand()) {
+						await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks, filter, ct)) {
+							if (ct.IsCancellationRequested) {
+								yield break;
+							}
 
-						if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
-							start = (long)readResp.Event.CommitPosition + 1;
-						}
+							if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
+								deliveredAny = true;
+								start = (long)readResp.Event.CommitPosition + 1;
+							}
 
-						yield return readResp;
+							yield return readResp;
+						}
 					}
-				}
 
-				if (ct.IsCancellationRequested) {
-					yield break;
-				}
+					if (ct.IsCancellationRequested) {
+						yield break;
+					}
+				} while (deliveredAny);
 
 				// Checkpoint to the end of the scanned log. The SQL filter drops non-matching rows, so the
 				// last delivered event is not necessarily the scan boundary; MAX(position) is.

@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using KurrentDB.Client;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Internal;
 
@@ -13,7 +13,11 @@ public abstract class KurrentDBClientFixture : IAsyncLifetime {
 	public const string TestEventType = "-";
 
 	private readonly IList<IDisposable> _disposables;
-	private readonly int _port = GetFreePort();
+
+	// Bound lazily: the server is started on port 0 so Kestrel atomically picks a free port (avoiding the
+	// classic reserve-then-release race that collided under parallel runs), then the actual port is read
+	// back after StartAsync. Kept stable across restarts so a "restarted" server returns on the same address.
+	private int _port;
 	private readonly string _databaseFile = Path.GetTempFileName();
 	public RestartableServer TestServer { get; }
 	protected KurrentDBClientSettings Settings { get; private set; } = null!;
@@ -62,14 +66,6 @@ public abstract class KurrentDBClientFixture : IAsyncLifetime {
 		return app;
 	}
 
-	private static int GetFreePort() {
-		using var listener = new TcpListener(IPAddress.Loopback, 0);
-		listener.Start();
-		var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-		listener.Stop();
-		return port;
-	}
-
 	protected abstract Task Given();
 	protected abstract Task When();
 
@@ -87,6 +83,7 @@ public abstract class KurrentDBClientFixture : IAsyncLifetime {
 
 	public virtual async Task InitializeAsync() {
 		await TestServer.StartAsync().WithTimeout(TimeSpan.FromMinutes(5));
+		_port = TestServer.BoundPort;
 		Settings = CreateSettings();
 		Client = new KurrentDBClient(Settings);
 		await Given().WithTimeout(TimeSpan.FromMinutes(5));
@@ -146,6 +143,18 @@ public abstract class KurrentDBClientFixture : IAsyncLifetime {
 
 		// The current host's service provider. Recreated alongside the host on restart.
 		public IServiceProvider Services => _app.Services;
+
+		// The port Kestrel actually bound. Read from the server address feature after StartAsync (the host
+		// was asked to listen on 0). The fixture captures this and feeds it back into the factory, so a
+		// restarted host rebinds to the same address.
+		public int BoundPort {
+			get {
+				var addresses = _app.Services.GetRequiredService<IServer>()
+					.Features.Get<IServerAddressesFeature>()!.Addresses;
+				var address = addresses.First(); // e.g. "https://[::]:60193"
+				return int.Parse(address[(address.LastIndexOf(':') + 1)..]);
+			}
+		}
 
 		public Task StartAsync(CancellationToken cancellationToken = default)
 			=> _app.StartAsync(cancellationToken);

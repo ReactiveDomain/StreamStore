@@ -415,6 +415,10 @@ partial class Streams {
 				response.WrongExpectedVersion.ExpectedStreamExists = new Empty();
 				response.WrongExpectedVersion.StreamExists2060 = new Empty();
 				break;
+			case -2:
+				response.WrongExpectedVersion.ExpectedAny = new Empty();
+				response.WrongExpectedVersion.Any2060 = new Empty();
+				break;
 			case -1:
 				response.WrongExpectedVersion.ExpectedNoStream = new Empty();
 				response.WrongExpectedVersion.ExpectedRevision2060 = ulong.MaxValue;

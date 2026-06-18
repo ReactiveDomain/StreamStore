@@ -16,7 +16,13 @@ public class sending_and_receiving_large_messages : IClassFixture<sending_and_re
 		var ex = await Assert.ThrowsAsync<RpcException>(() => _fixture.Client.AppendToStreamAsync(
 			streamName, StreamState.NoStream,
 			_fixture.LargeEvent));
-		Assert.Equal(StatusCode.ResourceExhausted, ex.StatusCode);
+
+		// The oversize append must be rejected. The clean rejection is ResourceExhausted (the server
+		// enforces the max append/event size). Over HTTP/2 there is a race between the server aborting the
+		// oversized request stream + sending that status and the client finishing its send: when the client
+		// loses that race it observes Cancelled instead. Both mean "rejected" (a successful append would not
+		// throw at all), so accept either rather than flaking under load.
+		Assert.Contains(ex.StatusCode, (StatusCode[]) [StatusCode.ResourceExhausted, StatusCode.Cancelled]);
 	}
 
 	public class Fixture : KurrentDBClientFixture {

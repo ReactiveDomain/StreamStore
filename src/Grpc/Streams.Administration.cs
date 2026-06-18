@@ -12,32 +12,30 @@ partial class Streams {
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		// VACUUM INTO cannot run inside a transaction, so issue it directly. It runs on the single-writer
-		// connection (this executes on the write loop, which owns it); if writes were stopped and the
-		// connection is closed, open a throwaway connection to the same file for the duration of the backup.
+		// Use SQLite's built-in Online Backup API (sqlite3_backup_*, surfaced as BackupDatabase) to copy the
+		// database into the backup file. This runs on the single-writer connection (this executes on the write
+		// loop, which owns it); if writes were stopped and the connection is closed, open a throwaway connection
+		// to the same file for the duration of the backup. Pooling is disabled on the destination so disposing it
+		// releases the file handle, letting callers move or delete the backup immediately.
 		var reopened = _writeConnection.State == ConnectionState.Closed;
-		var connection = reopened
+		var source = reopened
 			? new SqliteConnection(_writeConnection.ConnectionString)
 			: _writeConnection;
 		try {
 			if (reopened) {
-				connection.Open();
+				source.Open();
 			}
 
-			using var command = new SqliteCommand {
-				Connection = connection,
-				CommandText =
-					// language=SQLite
-					"VACUUM INTO @backupFile",
-				Parameters = {
-					new SqliteParameter("@backupFile", backupFile.FullName)
-				}
-			};
+			using var destination = new SqliteConnection(new SqliteConnectionStringBuilder {
+				DataSource = backupFile.FullName,
+				Pooling = false
+			}.ToString());
+			destination.Open();
 
-			command.ExecuteNonQueryLogged(_logger);
+			source.BackupDatabase(destination);
 		} finally {
 			if (reopened) {
-				connection.Dispose();
+				source.Dispose();
 			}
 		}
 	}

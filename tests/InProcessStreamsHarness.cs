@@ -1,0 +1,311 @@
+using System.Threading.Channels;
+using Google.Protobuf;
+using Grpc.Core;
+using KurrentDB.Client;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
+using PowerModels.Persistence.Streams;
+
+namespace PowerModels.Persistence;
+
+// Drives the Streams gRPC service IN-PROCESS (no Kestrel / HTTP2 / KurrentDBClient), so tests can
+// build appends with exact event ids and expected versions and read the results back deterministically
+// (no timing). Backs the idempotency cold-path tests; shares the in-process plumbing helpers below
+// with in_process_live_subscription_probe.
+internal sealed class InProcessStreamsHarness : IDisposable {
+	// Event type stamped on every appended message. Reads filter on it to exclude the $et-/$ce- link rows.
+	public const string UserEventType = "user-event";
+
+	private readonly FileInfo _file = new(Path.GetTempFileName());
+
+	public Grpc.Streams Streams { get; }
+
+	public InProcessStreamsHarness() =>
+		Streams = new Grpc.Streams(_file, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+
+	// Appends the given event labels to a stream. A label is both the event's deterministic id
+	// (MostSignificantBits == LeastSignificantBits == label) and its payload, so re-appending the same
+	// label re-sends the same event id — exactly what the idempotency dedupe keys on. expectedVersion
+	// follows the gRPC convention: -1 NoStream, -2 Any, -3 StreamExists, >= 0 explicit revision.
+	// Returns the AppendResp (Success / WrongExpectedVersion); RpcExceptions are allowed to propagate.
+	public async Task<AppendResp> AppendAsync(string stream, long expectedVersion, params int[] labels) {
+		var requests = new List<AppendReq> { new() { Options = BuildOptions(stream, expectedVersion) } };
+
+		foreach (var label in labels) {
+			requests.Add(new AppendReq {
+				ProposedMessage = new AppendReq.Types.ProposedMessage {
+					Id = new UUID {
+						Structured = new UUID.Types.Structured {
+							MostSignificantBits = label,
+							LeastSignificantBits = label
+						}
+					},
+					Data = ByteString.CopyFromUtf8($"{{\"v\":{label}}}"),
+					CustomMetadata = ByteString.Empty,
+					Metadata = {
+						{ Constants.Metadata.Type, UserEventType },
+						{ Constants.Metadata.ContentType, Constants.Metadata.ContentTypes.ApplicationJson }
+					}
+				}
+			});
+		}
+
+		return await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
+	private static AppendReq.Types.Options BuildOptions(string stream, long expectedVersion) {
+		var options = new AppendReq.Types.Options {
+			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
+		};
+
+		switch (expectedVersion) {
+			case -1:
+				options.NoStream = new Empty();
+				break;
+			case -2:
+				options.Any = new Empty();
+				break;
+			case -3:
+				options.StreamExists = new Empty();
+				break;
+			default:
+				options.Revision = (ulong)expectedVersion;
+				break;
+		}
+
+		return options;
+	}
+
+	// Reads a single stream forwards from the start, returning every delivered event in order. The named
+	// stream only ever holds the user events that were appended to it (the $et-/$ce- link rows live in
+	// their own index streams), so the result is the user-event sequence.
+	public async Task<IReadOnlyList<ReadEventView>> ReadStreamAsync(string stream) {
+		var writer = new RecordingServerStreamWriter<ReadResp>();
+		var request = new ReadReq {
+			Options = new ReadReq.Types.Options {
+				Stream = new ReadReq.Types.Options.Types.StreamOptions {
+					StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) },
+					Start = new Empty()
+				},
+				Count = long.MaxValue,
+				ReadDirection = ReadReq.Types.Options.Types.ReadDirection.Forwards,
+				NoFilter = new Empty(),
+				UuidOption = new ReadReq.Types.Options.Types.UUIDOption { Structured = new Empty() }
+			}
+		};
+
+		await Streams.Read(request, writer, new FakeServerCallContext(CancellationToken.None));
+
+		var events = new List<ReadEventView>();
+		while (writer.Items.Reader.TryRead(out var resp)) {
+			if (resp.ContentCase != ReadResp.ContentOneofCase.Event) {
+				continue;
+			}
+
+			var recorded = resp.Event.Event;
+			events.Add(new ReadEventView(
+				recorded.Id.Structured.MostSignificantBits,
+				recorded.Id.Structured.LeastSignificantBits,
+				recorded.StreamRevision,
+				recorded.Metadata[Constants.Metadata.Type],
+				recorded.Data.ToByteArray()));
+		}
+
+		return events;
+	}
+
+	// Starts a live stream subscription (From End) in-process. responseBuffer=1 applies backpressure so
+	// the server iterator blocks while the test consumer is slow, letting writes pile up mid-delivery.
+	public StreamSubscriptionHandle SubscribeToStreamLive(string stream, CancellationToken ct, int responseBuffer = 1) {
+		var writer = new BackpressuredRecordingServerStreamWriter<ReadResp>(responseBuffer);
+
+		var request = new ReadReq {
+			Options = new ReadReq.Types.Options {
+				Stream = new ReadReq.Types.Options.Types.StreamOptions {
+					StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) },
+					End = new Empty()
+				},
+				Subscription = new ReadReq.Types.Options.Types.SubscriptionOptions(),
+				ReadDirection = ReadReq.Types.Options.Types.ReadDirection.Forwards,
+				NoFilter = new Empty(),
+				UuidOption = new ReadReq.Types.Options.Types.UUIDOption { Structured = new Empty() }
+			}
+		};
+
+		var readTask = Streams.Read(request, writer, new FakeServerCallContext(ct));
+		return new StreamSubscriptionHandle(writer.Items, readTask, ct);
+	}
+
+	// Total row count in the messages table (user events plus the $et-/$ce- link rows).
+	public long CountMessages() => ScalarLong("SELECT COUNT(*) FROM messages");
+
+	// Count of messages of a given event type across the whole log. Use Constants.EventTypes.LinkTo
+	// ("$>") to count the index link rows written by appends.
+	public long CountByType(string type) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText = "SELECT COUNT(*) FROM messages WHERE type = $type";
+		command.Parameters.AddWithValue("$type", type);
+		return (long)command.ExecuteScalar()!;
+	}
+
+	private long ScalarLong(string sql) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText = sql;
+		return (long)command.ExecuteScalar()!;
+	}
+
+	// A throwaway connection to the live database file for raw assertions. Pooling is off so disposing
+	// it releases the handle; WAL lets it observe everything the harness's write connection committed.
+	private SqliteConnection OpenData() {
+		var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+			DataSource = _file.FullName,
+			Pooling = false
+		}.ToString());
+		connection.Open();
+		return connection;
+	}
+
+	public void Dispose() {
+		Streams.Dispose();
+		// Pooled connections keep file handles alive; clear them so the temp files can be deleted.
+		SqliteConnection.ClearAllPools();
+		try { _file.Delete(); } catch { /* best effort */ }
+		try { File.Delete(_file.FullName + "-wal"); } catch { /* best effort */ }
+		try { File.Delete(_file.FullName + "-shm"); } catch { /* best effort */ }
+	}
+}
+
+// One delivered event from a stream read: the structured id halves (a test appends events whose two
+// halves equal the label), the stream revision, the event type and the raw payload bytes.
+internal readonly record struct ReadEventView(long IdMsb, long IdLsb, ulong Revision, string Type, byte[] Data);
+
+// A live stream subscription driven in-process. A background pump drains the response channel and
+// records delivered event ids (the label halves stamped on each append).
+internal sealed class StreamSubscriptionHandle {
+	private readonly List<long> _labels = [];
+	private readonly TaskCompletionSource _caughtUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+	private readonly Task _pump;
+
+	public Task ReadTask { get; }
+
+	public IReadOnlyList<long> DeliveredLabels {
+		get {
+			lock (_labels) {
+				return _labels.ToList();
+			}
+		}
+	}
+
+	public StreamSubscriptionHandle(Channel<ReadResp> responses, Task readTask, CancellationToken ct) {
+		ReadTask = readTask;
+		_pump = PumpAsync(responses, ct);
+	}
+
+	public Task WaitCaughtUpAsync(CancellationToken ct) =>
+		_caughtUp.Task.WaitAsync(ct);
+
+	public async Task WaitForEventCountAsync(int count, CancellationToken ct) {
+		while (!ct.IsCancellationRequested) {
+			lock (_labels) {
+				if (_labels.Count >= count) {
+					return;
+				}
+			}
+
+			await Task.Delay(10, ct);
+		}
+
+		ct.ThrowIfCancellationRequested();
+	}
+
+	private async Task PumpAsync(Channel<ReadResp> responses, CancellationToken ct) {
+		try {
+			while (await responses.Reader.WaitToReadAsync(ct)) {
+				while (responses.Reader.TryRead(out var resp)) {
+					switch (resp.ContentCase) {
+						case ReadResp.ContentOneofCase.CaughtUp:
+							_caughtUp.TrySetResult();
+							break;
+						case ReadResp.ContentOneofCase.Event:
+							lock (_labels) {
+								_labels.Add(resp.Event.Event.Id.Structured.MostSignificantBits);
+							}
+
+							break;
+					}
+				}
+			}
+		} catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+			// subscription torn down after assertions
+		}
+	}
+
+	public async Task DisposeAsync() {
+		await _pump;
+	}
+}
+
+// Captures server-stream writes into a bounded channel so WriteAsync blocks when the test consumer
+// falls behind — exercising subscriptions that must drain before sleeping.
+internal sealed class BackpressuredRecordingServerStreamWriter<T>(int capacity) : IServerStreamWriter<T> {
+	public Channel<T> Items { get; } = Channel.CreateBounded<T>(new BoundedChannelOptions(capacity) {
+		FullMode = BoundedChannelFullMode.Wait,
+		SingleReader = true,
+		SingleWriter = true
+	});
+
+	public WriteOptions? WriteOptions { get; set; }
+
+	public Task WriteAsync(T message) => Items.Writer.WriteAsync(message).AsTask();
+
+	public Task WriteAsync(T message, CancellationToken cancellationToken) =>
+		Items.Writer.WriteAsync(message, cancellationToken).AsTask();
+}
+
+// Minimal IAsyncStreamReader over an in-memory list, so an in-process Append can consume a request
+// stream without the gRPC transport.
+internal sealed class ListAsyncStreamReader<T>(IEnumerable<T> items) : IAsyncStreamReader<T> {
+	private readonly IEnumerator<T> _enumerator = items.GetEnumerator();
+	public T Current => _enumerator.Current;
+	public Task<bool> MoveNext(CancellationToken cancellationToken) => Task.FromResult(_enumerator.MoveNext());
+}
+
+// Captures everything an in-process server-stream call writes into an unbounded channel the test drains.
+internal sealed class RecordingServerStreamWriter<T> : IServerStreamWriter<T> {
+	public Channel<T> Items { get; } = Channel.CreateUnbounded<T>();
+	public WriteOptions? WriteOptions { get; set; }
+
+	public Task WriteAsync(T message) {
+		Items.Writer.TryWrite(message);
+		return Task.CompletedTask;
+	}
+
+	public Task WriteAsync(T message, CancellationToken cancellationToken) {
+		cancellationToken.ThrowIfCancellationRequested();
+		Items.Writer.TryWrite(message);
+		return Task.CompletedTask;
+	}
+}
+
+// Bare ServerCallContext carrying only a cancellation token; enough for the in-process Append/Read paths.
+internal sealed class FakeServerCallContext(CancellationToken cancellationToken) : ServerCallContext {
+	protected override string MethodCore => string.Empty;
+	protected override string HostCore => string.Empty;
+	protected override string PeerCore => string.Empty;
+	protected override DateTime DeadlineCore => DateTime.MaxValue;
+	protected override Metadata RequestHeadersCore { get; } = new();
+	protected override CancellationToken CancellationTokenCore => cancellationToken;
+	protected override Metadata ResponseTrailersCore { get; } = new();
+	protected override Status StatusCore { get; set; }
+	protected override WriteOptions? WriteOptionsCore { get; set; }
+	protected override AuthContext AuthContextCore { get; } = new(string.Empty, new());
+
+	protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) =>
+		throw new NotSupportedException();
+
+	protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+}
