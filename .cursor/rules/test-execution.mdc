@@ -1,0 +1,16 @@
+---
+description: Plan test runs minimally — do not re-run suites that already have results
+alwaysApply: true
+---
+
+# Test execution
+
+Before running tests, **plan what actually needs to run**. Reuse known results; run only missing tiers or tests affected by the change.
+
+Run tests with plain `dotnet test <project> [--filter ...] --verbosity normal` and **read the xUnit output** (per-test `[Ns]` / `[N ms]` and the summary line). Do not wrap runs in custom PowerShell batch scripts, external Stopwatch timing, or log-parsing pipelines unless the user asks.
+
+Avoid long stdout pipes on Windows (`Tee-Object`, `Select-Object -Last`) — they buffer and look hung.
+
+Do not run multiple `dotnet test` on the same project in parallel (DLL locks). Kill stray `testhost` if builds fail with file-in-use.
+
+Postgres: unset bogus `STREAMSTORE_PG_CONNECTION` unless Postgres is listening; Testcontainers when unset.

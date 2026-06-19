@@ -1,23 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Google.Protobuf;
-using Microsoft.Data.Sqlite;
+using System.Data.Common;
 
 // ReSharper disable once CheckNamespace
 namespace PowerModels.Persistence.Grpc;
 
-// Stream metadata + soft-delete support.
-//
-// Metadata lives as $metadata events in a stream's metastream ($$<stream>), exactly as the
-// KurrentDB client writes it (SetStreamMetadataAsync appends to $$<stream>; GetStreamMetadataAsync
-// reads it back). The server consults that metadata on reads to apply $tb (TruncateBefore) and
-// $maxCount, and to implement soft-delete:
-//   - Soft delete writes a $metadata event with $tb = long.MaxValue. A stream is "soft deleted"
-//     iff its latest metadata $tb == long.MaxValue, which hides every existing event so reads
-//     surface StreamNotFound.
-//   - Appending to a soft-deleted stream (or to the metastream of one) "soft undeletes" it: a new
-//     $metadata event is written with $tb rewritten to currentVersion + 1, preserving the other
-//     metadata fields. Old events stay hidden; newly appended events are visible.
 partial class Streams {
 	private static bool IsMetastream(StreamName streamName) =>
 		streamName.OriginalName.StartsWith(Constants.Streams.MetastreamPrefix, StringComparison.Ordinal);
@@ -29,12 +17,9 @@ partial class Streams {
 		StreamName.Create(ByteString.CopyFromUtf8(
 			metastream.OriginalName[Constants.Streams.MetastreamPrefix.Length..]));
 
-	// Returns the JSON payload of the most recent $metadata event for the given (original) stream,
-	// or null if the stream has no metadata. Runs on the supplied command/connection+transaction.
-	private byte[]? GetLatestMetadataJson(SqliteCommand command, StreamName streamName) {
+	private byte[]? GetLatestMetadataJson(DbCommand command, StreamName streamName) {
 		var metastream = MetastreamOf(streamName);
 		command.CommandText =
-			// language=SQLite
 			"""
 			SELECT m.data
 			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
@@ -42,8 +27,8 @@ partial class Streams {
 			ORDER BY m.stream_version DESC
 			LIMIT 1;
 			""";
-		command.Parameters.Add(new SqliteParameter("@id", metastream.HashedName));
-		command.Parameters.Add(new SqliteParameter("@type", Constants.EventTypes.StreamMetadata));
+		command.AddWithValue("@id", metastream.HashedName);
+		command.AddWithValue("@type", Constants.EventTypes.StreamMetadata);
 
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
@@ -68,28 +53,25 @@ partial class Streams {
 		return null;
 	}
 
-	// Current last event number of a stream, or -1 if it has never existed.
-	private long GetStreamVersion(SqliteCommand command, StreamName streamName) {
-		command.CommandText =
-			// language=SQLite
-			"SELECT version FROM streams WHERE id = @id;";
-		command.Parameters.Add(new SqliteParameter("@id", streamName.HashedName));
+	private long GetStreamVersion(DbCommand command, StreamName streamName) {
+		command.CommandText = "SELECT version FROM streams WHERE id = @id;";
+		command.AddWithValue("@id", streamName.HashedName);
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
-		return result is long l ? l : -1;
+		return result switch {
+			long l => l,
+			int i => i,
+			_ => -1
+		};
 	}
 
-	private long GetTruncateBefore(SqliteCommand command, StreamName streamName) =>
+	private long GetTruncateBefore(DbCommand command, StreamName streamName) =>
 		ReadMetadataLong(GetLatestMetadataJson(command, streamName), Constants.MetadataKeys.TruncateBefore) ?? -1;
 
-	private bool IsSoftDeleted(SqliteCommand command, StreamName streamName) =>
+	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
 		GetTruncateBefore(command, streamName) == Constants.Streams.DeletedStreamTruncateBefore;
 
-	// Read-time visibility for a stream after applying $tb (TruncateBefore) and $maxCount:
-	//   MinVisible : lowest visible stream_version; events below it are logically deleted.
-	//   SoftDeleted: the stream's latest metadata marks it soft-deleted ($tb == long.MaxValue).
-	// Metastreams and other system streams ($-prefixed) are never filtered.
-	private (long MinVisible, bool SoftDeleted) GetReadVisibility(SqliteCommand command, StreamName streamName,
+	private (long MinVisible, bool SoftDeleted) GetReadVisibility(DbCommand command, StreamName streamName,
 		long lastVersion) {
 		if (streamName.OriginalName.StartsWith('$')) {
 			return (0, false);
@@ -107,14 +89,11 @@ partial class Streams {
 			truncateBefore == Constants.Streams.DeletedStreamTruncateBefore);
 	}
 
-	// Serializes the soft-delete marker metadata: {"$tb": 9223372036854775807}.
 	private static byte[] BuildSoftDeleteMetadata() =>
 		JsonSerializer.SerializeToUtf8Bytes(new JsonObject {
 			[Constants.MetadataKeys.TruncateBefore] = Constants.Streams.DeletedStreamTruncateBefore
 		});
 
-	// Returns a copy of the metadata JSON with $tb set to truncateBefore, preserving all other
-	// fields. If existing is null/empty, produces a fresh object with only $tb.
 	private static byte[] WithTruncateBefore(byte[]? existing, long truncateBefore) {
 		JsonObject node;
 		try {
@@ -127,37 +106,34 @@ partial class Streams {
 		return JsonSerializer.SerializeToUtf8Bytes(node);
 	}
 
-	// Writes a $metadata event to the given metastream and returns its log position. Mirrors the
-	// event-row insert used by appends but skips $et-/$ce- index rows (metadata is read directly
-	// from the metastream, never via the index).
-	private long WriteMetadataEvent(SqliteCommand command, StreamName metastream, byte[] data) {
-		var (metaStreamIdInternal, metaVersion, position, _) = GetOrCreateStreamHeader(command, metastream);
+	private long WriteMetadataEvent(DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition) {
+		var (metaStreamIdInternal, metaVersion, _, _) = GetOrCreateStreamHeader(command, metastream);
 
-		position++;
+		var position = lastUsedPosition + 1;
 		var newVersion = metaVersion + 1;
+		var positionColumn = PositionColumn;
 
 		command.CommandText =
-			// language=SQLite
-			"""
+			$"""
 			INSERT INTO messages(
-				event_id, stream_id_internal, [position], stream_version, created_utc, [content_type], [type], data, metadata
+				event_id, stream_id_internal, {positionColumn}, stream_version, created_utc, content_type, type, data, metadata
 			)
 			VALUES(
 				@eventId, @id, @position, @streamVersion, @createdUtc, @contentType, @type, @data, @metadata
 			);
 			UPDATE streams
-			SET version = @streamVersion, [position] = @position
+			SET version = @streamVersion, {positionColumn} = @position
 			WHERE id_internal = @id;
 			""";
-		command.Parameters.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
-		command.Parameters.AddWithValue("@id", metaStreamIdInternal);
-		command.Parameters.AddWithValue("@position", position);
-		command.Parameters.AddWithValue("@streamVersion", newVersion);
-		command.Parameters.AddWithValue("@createdUtc", _systemClock.UtcNow);
-		command.Parameters.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationJson);
-		command.Parameters.AddWithValue("@type", Constants.EventTypes.StreamMetadata);
-		command.Parameters.AddWithValue("@data", data);
-		command.Parameters.AddWithValue("@metadata", Array.Empty<byte>());
+		command.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
+		command.AddWithValue("@id", metaStreamIdInternal);
+		command.AddWithValue("@position", position);
+		command.AddWithValue("@streamVersion", newVersion);
+		command.AddWithValue("@createdUtc", _systemClock.UtcNow.ToString("O"));
+		command.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationJson);
+		command.AddWithValue("@type", Constants.EventTypes.StreamMetadata);
+		command.AddWithValue("@data", data);
+		command.AddWithValue("@metadata", Array.Empty<byte>());
 
 		command.ExecuteNonQueryLogged(_logger);
 		command.Parameters.Clear();

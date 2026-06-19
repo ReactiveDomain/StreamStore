@@ -38,6 +38,7 @@
 		</PackageReference>
 		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.3" />
+		<PackageReference Include="Npgsql" Version="10.0.0" />
 		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.2" />
 	</ItemGroup>
 
@@ -51,6 +52,7 @@
 	<!-- The Streams service and supporting types are internal; expose them to the test project. -->
 	<ItemGroup>
 		<InternalsVisibleTo Include="GrpcApiTests" />
+		<InternalsVisibleTo Include="PostgresTests" />
 	</ItemGroup>
 
 </Project>

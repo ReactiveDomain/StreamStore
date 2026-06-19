@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+	<PropertyGroup>
+		<RootNamespace>PowerModels.Persistence</RootNamespace>
+	</PropertyGroup>
+	<ItemGroup>
+		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
+		<PackageReference Include="xunit" Version="2.9.3" />
+		<PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+		<PackageReference Include="coverlet.collector" Version="10.0.0" />
+	</ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\..\TestSupport\TestSupport.csproj" />
+		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
+		<Compile Include="..\..\Conformance\Grpc\EventStoreClientFixtureBase.cs" Link="EventStoreClientFixtureBase.cs" />
+		<Compile Include="..\..\Conformance\Grpc\TaskExtensions.cs" Link="TaskExtensions.cs" />
+		<Compile Remove="client_logging_subscription_probe.cs" />
+		<Compile Remove="in_process_live_subscription_probe.cs" />
+		<Compile Remove="raw_grpc_live_subscription_probe.cs" />
+	</ItemGroup>
+	<ItemGroup>
+		<Using Include="Xunit" />
+		<Using Include="Xunit.Abstractions" />
+		<Using Include="Microsoft.AspNetCore.Builder" />
+		<Using Include="Microsoft.AspNetCore.Hosting" />
+		<Using Include="Microsoft.Extensions.DependencyInjection" />
+		<Using Include="Microsoft.Extensions.Hosting" />
+		<Using Include="Microsoft.Extensions.Logging" />
+	</ItemGroup>
+</Project>

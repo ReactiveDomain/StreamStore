@@ -1,0 +1,229 @@
+using System.Data;
+using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+using Npgsql;
+
+// ReSharper disable once CheckNamespace
+namespace PowerModels.Persistence.Grpc;
+
+partial class Streams {
+	private static readonly long PostgresWriterLockKey = BitConverter.ToInt64(
+		SHA256.HashData(Encoding.UTF8.GetBytes("StreamStore.Writer"))[..8]);
+
+	private NpgsqlDataSource? _postgresDataSource;
+	private long _nextPosition;
+
+	private void InitializeStorage() {
+		switch (_backend) {
+			case StorageBackend.Sqlite:
+				InitializeSqliteSchema();
+				break;
+			case StorageBackend.Postgres:
+				InitializePostgresSchema();
+				AcquirePostgresWriterLock();
+				using (var command = _writeConnection.CreateCommand()) {
+					_nextPosition = ReadGlobalMaxPosition(command);
+				}
+
+				break;
+			default:
+				throw new InvalidOperationException($"Unknown storage backend: {_backend}");
+		}
+	}
+
+	private void InitializeSqliteSchema() {
+		using var command = _writeConnection.CreateCommand();
+		command.CommandText =
+			"""
+			PRAGMA journal_mode = WAL;
+			PRAGMA synchronous = NORMAL;
+			PRAGMA cache_size = -131072;
+			PRAGMA busy_timeout = 5000;
+			CREATE TABLE IF NOT EXISTS streams(
+			    id                      text        NOT NULL UNIQUE,
+			    id_original             text        NOT NULL,
+			    id_internal             integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
+			    version                 integer     NOT NULL DEFAULT -1 CHECK (version >= -1),
+			    position                integer     NOT NULL DEFAULT -1,
+			    deleted                 integer     NOT NULL DEFAULT 0,
+			    max_age                 integer     NULL,
+			    max_count               integer     NULL
+			);
+
+			CREATE INDEX IF NOT EXISTS ix_id_original
+			  ON streams (id_original);
+
+			CREATE TABLE IF NOT EXISTS messages (
+			    event_id                blob	    NOT NULL CHECK (LENGTH(event_id) = 16),
+			    stream_id_internal      integer     NOT NULL,
+			    stream_version          integer     NOT NULL CHECK (stream_version >= 0),
+			    position                integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
+			    created_utc             text	    NOT NULL,
+			    type                    text		NOT NULL CHECK (LENGTH(type) <= 128),
+			    content_type            text		NOT NULL CHECK (LENGTH(content_type) <= 128),
+			    data                    blob        NOT NULL,
+			    metadata                blob        NOT NULL,
+			    FOREIGN KEY (stream_id_internal) REFERENCES streams (id_internal),
+			    UNIQUE (stream_id_internal, stream_version),
+			    UNIQUE (stream_id_internal, event_id)
+			);
+			""";
+		command.ExecuteNonQueryLogged(_logger);
+	}
+
+	private void InitializePostgresSchema() {
+		using var command = _writeConnection.CreateCommand();
+		command.CommandText =
+			"""
+			CREATE TABLE IF NOT EXISTS streams (
+			    id              text        NOT NULL,
+			    id_original     text        NOT NULL,
+			    id_internal     bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			    version         bigint      NOT NULL DEFAULT -1 CHECK (version >= -1),
+			    position        bigint      NOT NULL DEFAULT -1,
+			    deleted         smallint    NOT NULL DEFAULT 0,
+			    max_age         bigint      NULL,
+			    max_count       bigint      NULL,
+			    CONSTRAINT uq_streams_id UNIQUE (id)
+			);
+
+			CREATE INDEX IF NOT EXISTS ix_id_original ON streams (id_original);
+
+			CREATE TABLE IF NOT EXISTS messages (
+			    event_id            bytea       NOT NULL CHECK (octet_length(event_id) = 16),
+			    stream_id_internal  bigint      NOT NULL REFERENCES streams (id_internal),
+			    stream_version      bigint      NOT NULL CHECK (stream_version >= 0),
+			    position            bigint      NOT NULL,
+			    created_utc         text        NOT NULL,
+			    type                varchar(128) NOT NULL,
+			    content_type        varchar(128) NOT NULL,
+			    data                bytea       NOT NULL,
+			    metadata            bytea       NOT NULL,
+			    CONSTRAINT messages_pkey PRIMARY KEY (position),
+			    CONSTRAINT uq_messages_stream_version UNIQUE (stream_id_internal, stream_version),
+			    CONSTRAINT uq_messages_stream_event_id UNIQUE (stream_id_internal, event_id)
+			);
+			""";
+		command.ExecuteNonQueryLogged(_logger);
+	}
+
+	private void AcquirePostgresWriterLock() {
+		using var command = _writeConnection.CreateCommand();
+		command.CommandText = "SELECT pg_try_advisory_lock(@key);";
+		command.AddWithValue("@key", PostgresWriterLockKey);
+		var acquired = command.ExecuteScalarLogged(_logger) is true;
+		if (!acquired) {
+			throw new InvalidOperationException(
+				"Could not acquire StreamStore writer advisory lock. Another instance may already be writing to this database.");
+		}
+	}
+
+	private void ReleasePostgresWriterLock() {
+		if (_backend != StorageBackend.Postgres || _writeConnection.State != ConnectionState.Open) {
+			return;
+		}
+
+		try {
+			using var command = _writeConnection.CreateCommand();
+			command.CommandText = "SELECT pg_advisory_unlock(@key);";
+			command.AddWithValue("@key", PostgresWriterLockKey);
+			command.ExecuteNonQueryLogged(_logger);
+		} catch (Exception ex) {
+			_logger.LogWarning(ex, "Failed to release Postgres writer advisory lock.");
+		}
+	}
+
+	private DbTransaction BeginWriteTransaction() =>
+		_backend == StorageBackend.Postgres
+			? _writeConnection.BeginTransaction(IsolationLevel.ReadCommitted)
+			: _writeConnection.BeginTransaction(IsolationLevel.Serializable);
+
+	private DbTransaction BeginReadTransaction(DbConnection connection) {
+		if (_backend == StorageBackend.Postgres) {
+			return connection.BeginTransaction(IsolationLevel.ReadCommitted);
+		}
+
+		return ((SqliteConnection)connection).BeginTransaction(deferred: true);
+	}
+
+	private string PositionColumn =>
+		_backend == StorageBackend.Postgres ? "position" : "[position]";
+
+	private string RegexFilterClause(string field) =>
+		_backend == StorageBackend.Postgres ? $"{field} ~ @regex" : $"{field} REGEXP @regex";
+
+	private long ReadGlobalMaxPosition(DbCommand command) {
+		command.CommandText = _backend == StorageBackend.Postgres
+			? "SELECT COALESCE(MAX(position), 0) FROM messages;"
+			: "SELECT MAX([position]) FROM messages;";
+		command.Parameters.Clear();
+		return command.ExecuteScalarLogged(_logger) switch {
+			long l => l,
+			int i => i,
+			DBNull => 0,
+			null => 0,
+			_ => 0
+		};
+	}
+
+	private long InsertStreamAndGetInternalId(DbCommand command, StreamName streamName) {
+		if (_backend == StorageBackend.Postgres) {
+			command.CommandText =
+				"""
+				INSERT INTO streams (id, id_original)
+				VALUES (@id, @streamId)
+				RETURNING id_internal;
+				""";
+		} else {
+			command.CommandText =
+				"""
+				INSERT INTO streams (id, id_original)
+				VALUES (@id, @streamId);
+				SELECT LAST_INSERT_ROWID();
+				""";
+		}
+
+		command.AddWithValue("@id", streamName.HashedName);
+		command.AddWithValue("@streamId", streamName.OriginalName);
+		return command.ExecuteScalarLogged(_logger) switch {
+			long l => l,
+			int i => i,
+			_ => throw new InvalidOperationException("Could not insert stream header.")
+		};
+	}
+
+	private bool IsUniqueConstraintViolation(Exception ex) =>
+		_backend == StorageBackend.Postgres
+			? ex is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation }
+			: ex is SqliteException { SqliteErrorCode: 19 };
+
+	private bool IsStreamVersionConstraintViolation(Exception ex) =>
+		_backend == StorageBackend.Postgres
+			? ex is PostgresException { ConstraintName: "uq_messages_stream_version" }
+			: IsUniqueConstraintViolation(ex);
+
+	private bool IsStreamEventIdConstraintViolation(Exception ex) =>
+		_backend == StorageBackend.Postgres
+			? ex is PostgresException { ConstraintName: "uq_messages_stream_event_id" }
+			: IsUniqueConstraintViolation(ex);
+
+	private void CommitWritePosition(long position) {
+		if (_backend == StorageBackend.Postgres) {
+			_nextPosition = position;
+		}
+	}
+
+	private long GetStartingPositionForBatch() =>
+		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPositionOnWriteConnection();
+
+	private long GetLastUsedGlobalPosition(DbCommand command) =>
+		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPosition(command);
+
+	private long ReadGlobalMaxPositionOnWriteConnection() {
+		using var command = _writeConnection.CreateCommand();
+		return ReadGlobalMaxPosition(command);
+	}
+}

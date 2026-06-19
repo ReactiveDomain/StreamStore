@@ -1,0 +1,504 @@
+﻿Test run for c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc.Postgres\bin\Debug\net10.0\Conformance.Grpc.Postgres.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 10.0.8)
+[xUnit.net 00:00:00.06]   Discovering: Conformance.Grpc.Postgres
+[xUnit.net 00:00:00.10]   Discovered:  Conformance.Grpc.Postgres
+[xUnit.net 00:00:00.13]   Starting:    Conformance.Grpc.Postgres
+[testcontainers.org 00:00:00.06] Connected to Docker:
+  Host: npipe://./pipe/docker_engine
+  Server Version: 29.5.3
+  Kernel Version: 6.18.33.1-microsoft-standard-WSL2
+  API Version: 1.54
+  Operating System: Docker Desktop
+  Total Memory: 15.30 GB
+  Labels: 
+    com.docker.desktop.address=npipe://\\.\pipe\docker_cli
+[testcontainers.org 00:00:00.18] Docker container c6c596ec1c08 created
+[testcontainers.org 00:00:00.20] Start Docker container c6c596ec1c08
+[testcontainers.org 00:00:00.33] Wait for Docker container c6c596ec1c08 to complete readiness checks
+[testcontainers.org 00:00:00.34] Docker container c6c596ec1c08 ready
+[testcontainers.org 00:00:02.42] Docker container 4005a6dff448 created
+[testcontainers.org 00:00:02.43] Start Docker container 4005a6dff448
+[testcontainers.org 00:00:02.55] Wait for Docker container 4005a6dff448 to complete readiness checks
+[testcontainers.org 00:00:02.56] Execute "pg_isready --host localhost --dbname streamstore_test --username streamstore" at Docker container 4005a6dff448
+[testcontainers.org 00:00:03.64] Execute "pg_isready --host localhost --dbname streamstore_test --username streamstore" at Docker container 4005a6dff448
+[testcontainers.org 00:00:03.71] Docker container 4005a6dff448 ready
+dotnet : [xUnit.net 00:00:04.35]     
+PowerModels.Persistence.read_all_events_forward.be_able_to_read_all_one_by_one_until_end_of_stream [FAIL]
+At C:\Users\chris\AppData\Local\Temp\ps-script-b235e028-eede-4658-b344-3e78f523009e.ps1:112 char:1
++ dotnet test "c:\Users\chris\code\repos\condron\StreamStore\tests\Conf ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([xUnit.net 00:0...f_stream [FAIL]:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[xUnit.net 00:00:04.35]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.35]       Stack Trace:
+[xUnit.net 00:00:04.35]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.36]     
+PowerModels.Persistence.read_all_events_forward.maxcount_out_of_range_throws_but_int_max_value_is_accepted [FAIL]
+[xUnit.net 00:00:04.36]     PowerModels.Persistence.read_all_events_forward.be_able_to_read_events_slice_at_time [FAIL]
+[xUnit.net 00:00:04.36]     PowerModels.Persistence.read_all_events_forward.return_partial_slice_if_not_enough_events 
+[FAIL]
+[xUnit.net 00:00:04.36]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.36]       Stack Trace:
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.36]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.36]       Stack Trace:
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.36]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.36]       Stack Trace:
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.36]     PowerModels.Persistence.read_all_events_forward.reads_all_events_by_default [FAIL]
+[xUnit.net 00:00:04.36]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.36]       Stack Trace:
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.36]     PowerModels.Persistence.read_all_events_forward.max_count_is_respected [FAIL]
+[xUnit.net 00:00:04.36]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.36]       Stack Trace:
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.36]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.36]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.36]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+  Failed PowerModels.Persistence.read_all_events_forward.be_able_to_read_all_one_by_one_until_end_of_stream [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.maxcount_out_of_range_throws_but_int_max_value_is_accepted [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.be_able_to_read_events_slice_at_time [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.return_partial_slice_if_not_enough_events [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.reads_all_events_by_default [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.37]     PowerModels.Persistence.read_all_events_forward.return_empty_if_reading_from_end [FAIL]
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.max_count_is_respected [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+[xUnit.net 00:00:04.37]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.37]       Stack Trace:
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.37]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.37]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.37]       Stack Trace:
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.37]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.37]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:04.37]       Stack Trace:
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:04.37]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:04.37]            at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs(24,0): at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs(135,0): at PowerModels.Persistence.read_all_events_forward.Fixture.Given()
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(16,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:00:04.37]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs(95,0): at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync()
+[xUnit.net 00:00:04.45]       Assert.Single() Failure: The collection was empty
+[xUnit.net 00:00:04.45]       Stack Trace:
+[xUnit.net 00:00:04.45]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_backward.cs(52,0): at PowerModels.Persistence.read_all_events_backward.return_single_event()
+[xUnit.net 00:00:04.45]         --- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.read_all_events_forward.return_empty_if_reading_from_end [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+[xUnit.net 00:00:04.37]     PowerModels.Persistence.read_all_events_forward.return_single_event [FAIL]
+[xUnit.net 00:00:04.37]     
+PowerModels.Persistence.read_all_events_forward.return_events_in_correct_order_compared_to_written [FAIL]
+[xUnit.net 00:00:04.45]     PowerModels.Persistence.read_all_events_backward.return_single_event [FAIL]
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.return_single_event [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Failed PowerModels.Persistence.read_all_events_forward.return_events_in_correct_order_compared_to_written [1 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: $$$all, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.SetStreamMetadataInternal(StreamMetadata metadata, AppendReq appendReq, KurrentDBClientOperationOptions operationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.AllStreamTestSetup.EnsureMetadataAsync(KurrentDBClient client, StreamMetadata metadata, UserCredentials userCredentials) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\AllStreamTestSetup.cs:line 24
+   at PowerModels.Persistence.read_all_events_forward.Fixture.Given() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_forward.cs:line 135
+   at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 16
+   at PowerModels.Persistence.KurrentDBClientFixture.InitializeAsync() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\EventStoreClientFixtureBase.cs:line 95
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_0em1_throws_wev [186 ms]
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.after_setting_more_strict_max_count_read_stream_backwards_reads_less_events [270 ms]
+  Failed PowerModels.Persistence.read_all_events_backward.return_single_event [17 ms]
+  Error Message:
+   Assert.Single() Failure: The collection was empty
+  Stack Trace:
+     at PowerModels.Persistence.read_all_events_backward.return_single_event() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_backward.cs:line 52
+--- End of stack trace from previous location ---
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_0em1_1em1_2em1_E_idempotancy_fail_throws [96 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.return_events_in_reversed_order_compared_to_written [28 ms]
+  Passed PowerModels.Persistence.read_all_events_forward_with_linkto_passed_max_count.one_event_is_read [1 ms]
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.read_stream_backwards_respects_max_count [43 ms]
+  Passed PowerModels.Persistence.stream_metadata.getting_for_an_existing_stream_and_no_metadata_exists [314 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.return_empty_if_reading_from_start [16 ms]
+  Passed PowerModels.Persistence.stream_metadata.latest_metadata_returned_stream_revision_any [36 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_with_expected_version [355 ms]
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.after_setting_less_strict_max_count_read_stream_backwards_reads_more_events [41 ms]
+  Passed PowerModels.Persistence.stream_metadata.setting_with_wrong_expected_version_returns [4 ms]
+  Passed PowerModels.Persistence.stream_metadata.empty_metadata [13 ms]
+  Passed PowerModels.Persistence.stream_metadata.setting_with_wrong_expected_version_throws [9 ms]
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.after_setting_less_strict_max_count_read_stream_forward_reads_more_events [29 ms]
+  Passed PowerModels.Persistence.stream_metadata.latest_metadata_is_returned [25 ms]
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.after_setting_more_strict_max_count_read_stream_forward_reads_less_events [32 ms]
+  Passed PowerModels.Persistence.deleted_stream.can_be_hard_deleted [83 ms]
+[xUnit.net 00:00:04.70]     PowerModels.Persistence.read_all_events_backward.return_partial_slice_if_not_enough_events 
+[FAIL]
+[xUnit.net 00:00:04.70]       Assert.True() Failure
+[xUnit.net 00:00:04.70]       Expected: True
+[xUnit.net 00:00:04.70]       Actual:   False
+[xUnit.net 00:00:04.70]       Stack Trace:
+[xUnit.net 00:00:04.70]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_backward.cs(29,0): at PowerModels.Persistence.read_all_events_backward.return_partial_slice_if_not_enough_events()
+[xUnit.net 00:00:04.70]         --- End of stack trace from previous location ---
+  Passed PowerModels.Persistence.when_having_max_count_set_for_stream.read_stream_forwards_respects_max_count [20 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_on_non_empty_when_metadata_set [22 ms]
+  Passed PowerModels.Persistence.deleted_stream.allows_recreating_for_first_write_only_returns_wrong_expected_version [20 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_on_empty_when_metadata_set [11 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.be_able_to_read_all_one_by_one_until_end_of_stream [177 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.maxcount_out_of_range_throws_but_int_max_value_is_accepted [16 ms]
+  Failed PowerModels.Persistence.read_all_events_backward.return_partial_slice_if_not_enough_events [12 ms]
+  Error Message:
+   Assert.True() Failure
+Expected: True
+Actual:   False
+  Stack Trace:
+     at PowerModels.Persistence.read_all_events_backward.return_partial_slice_if_not_enough_events() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\read_all_events_backward.cs:line 29
+--- End of stack trace from previous location ---
+  Passed PowerModels.Persistence.deleted_stream.appends_multiple_writes_expected_version_any [37 ms]
+  Passed PowerModels.Persistence.deleted_stream.allows_recreating_for_first_write_only_throws_wrong_expected_version [20 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.be_able_to_read_events_slice_at_time [78 ms]
+  Passed PowerModels.Persistence.read_all_events_backward.max_count_is_respected [3 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_with_any_expected_version(expectedState: Any, name: "Any") [84 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_with_any_expected_version(expectedState: NoStream, name: "NoStream") [78 ms]
+  Passed PowerModels.Persistence.deleted_stream.recreated_preserves_metadata_except_truncate_before [529 ms]
+  Passed PowerModels.Persistence.deleted_stream.reading_throws [12 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_0any_idempotent [30 s]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0e6_returns_wev [15 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_0em1_1em1_2em1_E_idempotancy_fail_returns [8 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0em1_throws_wev [14 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0e5_idempotent [21 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0e6_throws_wev [15 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_1any_1any_idempotent [20 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_0any_E_idempotent [13 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0e4_throws_wev [14 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_1e0_E_throws_wev [8 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_0e0_idempotent [12 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_0em1_E_throws_wev [8 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_S_0em1_1em1_E_S_1any_E_idempotent [14 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_5e4_0e4_returns_wev [15 ms]
+  Passed PowerModels.Persistence.appending_to_implicitly_created_stream.sequence_0em1_1e0_2e1_3e2_4e3_4e4_0any_idempotent [23 ms]
+  Passed PowerModels.Persistence.subscription_drains_before_sleep.many_subscriptions_receive_every_event_under_bursty_writes [126 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.subscribe_to_non_existing_stream_then_get_event [21 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.calls_subscription_dropped_when_error_processing_event [15 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.reads_all_existing_events_and_keep_listening_to_new_ones [43 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.subscribe_to_non_existing_stream [7 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.allow_multiple_subscriptions_to_same_stream [23 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_with_revision.calls_subscription_dropped_when_disposed [10 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_live.allow_multiple_subscriptions_to_same_stream [23 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_live.calls_subscription_dropped_when_disposed [8 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_live.subscribe_to_non_existing_stream_and_then_catch_new_event [8 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_live.catches_deletions [7 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream_live.does_not_read_existing_events_but_keep_listening_to_new_ones [14 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.subscribe_to_non_existing_stream_then_get_event [11 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.subscribe_to_non_existing_stream [2 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.catches_deletions [7 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.calls_subscription_dropped_when_disposed [2 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.reads_all_existing_events_and_keep_listening_to_new_ones [37 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.allow_multiple_subscriptions_to_same_stream [9 ms]
+  Passed PowerModels.Persistence.subscribe_to_stream.calls_subscription_dropped_when_error_processing_event [8 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_with_position.subscribe_to_empty_database [11 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_with_position.calls_subscription_dropped_when_disposed [7 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_with_position.calls_subscription_dropped_when_error_processing_event [13 ms]
+[xUnit.net 00:00:36.09]     PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_a
+nd_keep_listening_to_new_ones(filterName: "EventTypePrefix") [FAIL]
+[xUnit.net 00:00:36.09]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:36.09]       Stack Trace:
+[xUnit.net 00:00:36.09]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:36.09]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:36.09]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:36.09]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:36.09]            at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:36.09]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs(39,0): at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName)
+[xUnit.net 00:00:36.09]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:36.16]     PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_a
+nd_keep_listening_to_new_ones(filterName: "StreamNamePrefix") [FAIL]
+[xUnit.net 00:00:36.16]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:36.16]       Stack Trace:
+[xUnit.net 00:00:36.16]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:36.16]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:36.16]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:36.16]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:36.16]            at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:36.16]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs(39,0): at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName)
+[xUnit.net 00:00:36.16]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:36.23]     PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_a
+nd_keep_listening_to_new_ones(filterName: "EventTypeRegex") [FAIL]
+[xUnit.net 00:00:36.23]       KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+[xUnit.net 00:00:36.23]       Stack Trace:
+[xUnit.net 00:00:36.23]            at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+[xUnit.net 00:00:36.23]            at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+[xUnit.net 00:00:36.23]         --- End of stack trace from previous location ---
+[xUnit.net 00:00:36.23]            at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+[xUnit.net 00:00:36.23]            at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+[xUnit.net 00:00:36.23]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs(39,0): at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName)
+[xUnit.net 00:00:36.23]         --- End of stack trace from previous location ---
+  Passed PowerModels.Persistence.subscribe_to_all_with_position.reads_all_existing_events_after_position_and_keep_listening_to_new_ones [140 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_live.subscribe_to_empty_database [4 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_live.does_not_read_existing_events_but_keep_listening_to_new_ones [60 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_live.calls_subscription_dropped_when_disposed [3 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_live.calls_subscription_dropped_when_error_processing_event [8 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "StreamNameRegex") [567 ms]
+  Failed PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "EventTypePrefix") [43 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs:line 39
+--- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "StreamNamePrefix") [42 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs:line 39
+--- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "EventTypeRegex") [42 ms]
+  Error Message:
+   KurrentDB.Client.WrongExpectedVersionException : Append failed due to WrongExpectedVersion. Stream: checkpoint, Expected version: NoStream, Actual version: 0
+  Stack Trace:
+     at KurrentDB.Client.KurrentDBClient.HandleWrongExpectedRevision(AppendResp response, AppendReq header, KurrentDBClientOperationOptions operationOptions)
+   at KurrentDB.Client.KurrentDBClient.<>c__DisplayClass1_0.<<AppendToStreamInternal>g__Operation|0>d.MoveNext()
+--- End of stack trace from previous location ---
+   at KurrentDB.Client.Diagnostics.ActivitySourceExtensions.TraceClientOperation[T](ActivitySource source, Func`1 tracedOperation, String operationName, ActivityTagsCollection tags)
+   at KurrentDB.Client.KurrentDBClient.AppendToStreamAsync(String streamName, StreamState expectedState, IEnumerable`1 eventData, Action`1 configureOperationOptions, Nullable`1 deadline, UserCredentials userCredentials, CancellationToken cancellationToken)
+   at PowerModels.Persistence.subscribe_to_all_filtered_with_position.reads_all_existing_events_and_keep_listening_to_new_ones(String filterName) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_to_all_filtered_with_position.cs:line 39
+--- End of stack trace from previous location ---
+  Passed PowerModels.Persistence.subscribe_to_all_filtered_live.does_not_read_all_events_but_keep_listening_to_new_ones(filterName: "EventTypePrefix") [79 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered_live.does_not_read_all_events_but_keep_listening_to_new_ones(filterName: "StreamNamePrefix") [79 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered_live.does_not_read_all_events_but_keep_listening_to_new_ones(filterName: "EventTypeRegex") [74 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered_live.does_not_read_all_events_but_keep_listening_to_new_ones(filterName: "StreamNameRegex") [79 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events(filterName: "EventTypeRegex") [557 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events(filterName: "StreamNameRegex") [528 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events(filterName: "EventTypePrefix") [546 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events(filterName: "StreamNamePrefix") [518 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "EventTypeRegex") [487 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "StreamNamePrefix") [488 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "EventTypePrefix") [469 ms]
+  Passed PowerModels.Persistence.subscribe_to_all_filtered.reads_all_existing_events_and_keep_listening_to_new_ones(filterName: "StreamNameRegex") [485 ms]
+  Passed PowerModels.Persistence.subscribe_to_all.calls_subscription_dropped_when_error_processing_event [5 ms]
+  Passed PowerModels.Persistence.subscribe_to_all.subscribe_to_empty_database [5 ms]
+  Passed PowerModels.Persistence.subscribe_to_all.reads_all_existing_events_and_keep_listening_to_new_ones [123 ms]
+  Passed PowerModels.Persistence.subscribe_to_all.calls_subscription_dropped_when_disposed [2 ms]
+[xUnit.net 00:00:51.12]     PowerModels.Persistence.subscribe_resolve_link_to.all_filtered_subscription [FAIL]
+[xUnit.net 00:00:51.12]       System.TimeoutException : Timed out waiting for task
+[xUnit.net 00:00:51.12]       Stack Trace:
+[xUnit.net 00:00:51.12]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(29,0): at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs)
+[xUnit.net 00:00:51.12]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs(165,0): at PowerModels.Persistence.subscribe_resolve_link_to.all_filtered_subscription()
+[xUnit.net 00:00:51.12]         --- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.subscribe_resolve_link_to.all_filtered_subscription [10 s]
+  Error Message:
+   System.TimeoutException : Timed out waiting for task
+  Stack Trace:
+     at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 29
+   at PowerModels.Persistence.subscribe_resolve_link_to.all_filtered_subscription() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs:line 165
+--- End of stack trace from previous location ---
+[xUnit.net 00:01:01.16]     PowerModels.Persistence.subscribe_resolve_link_to.all_subscription [FAIL]
+[xUnit.net 00:01:01.17]       System.TimeoutException : Timed out waiting for task
+[xUnit.net 00:01:01.17]       Stack Trace:
+[xUnit.net 00:01:01.17]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(29,0): at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs)
+[xUnit.net 00:01:01.17]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs(100,0): at PowerModels.Persistence.subscribe_resolve_link_to.all_subscription()
+[xUnit.net 00:01:01.17]         --- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.subscribe_resolve_link_to.all_subscription [10 s]
+  Error Message:
+   System.TimeoutException : Timed out waiting for task
+  Stack Trace:
+     at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 29
+   at PowerModels.Persistence.subscribe_resolve_link_to.all_subscription() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs:line 100
+--- End of stack trace from previous location ---
+[xUnit.net 00:01:11.20]     PowerModels.Persistence.subscribe_resolve_link_to.stream_subscription [FAIL]
+[xUnit.net 00:01:11.20]       System.TimeoutException : Timed out waiting for task
+[xUnit.net 00:01:11.20]       Stack Trace:
+[xUnit.net 00:01:11.20]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(29,0): at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs)
+[xUnit.net 00:01:11.20]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs(43,0): at PowerModels.Persistence.subscribe_resolve_link_to.stream_subscription()
+[xUnit.net 00:01:11.20]         --- End of stack trace from previous location ---
+  Failed PowerModels.Persistence.subscribe_resolve_link_to.stream_subscription [10 s]
+  Error Message:
+   System.TimeoutException : Timed out waiting for task
+  Stack Trace:
+     at PowerModels.Persistence.TaskExtensions.WithTimeout[T](Task`1 task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 29
+   at PowerModels.Persistence.subscribe_resolve_link_to.stream_subscription() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\subscribe_resolve_link_to.cs:line 43
+--- End of stack trace from previous location ---
+[xUnit.net 00:01:21.23]     
+PowerModels.Persistence.index_stream_subscription_resolve.event_type_subscription_does_not_reloop_across_streams [FAIL]
+[xUnit.net 00:01:21.23]       System.TimeoutException : Timed out waiting for task
+[xUnit.net 00:01:21.23]       Stack Trace:
+[xUnit.net 00:01:21.23]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs(15,0): at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs)
+[xUnit.net 00:01:21.23]         c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\index_stream_subscription_resolve.cs(38,0): at PowerModels.Persistence.index_stream_subscription_resolve.event_type_subscription_does_not_reloop_across_streams()
+[xUnit.net 00:01:21.23]         --- End of stack trace from previous location ---
+[xUnit.net 00:01:21.24]   Finished:    Conformance.Grpc.Postgres
+  Failed PowerModels.Persistence.index_stream_subscription_resolve.event_type_subscription_does_not_reloop_across_streams [10 s]
+  Error Message:
+   System.TimeoutException : Timed out waiting for task
+  Stack Trace:
+     at PowerModels.Persistence.TaskExtensions.WithTimeout(Task task, Int32 timeoutMs) in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\TaskExtensions.cs:line 15
+   at PowerModels.Persistence.index_stream_subscription_resolve.event_type_subscription_does_not_reloop_across_streams() in c:\Users\chris\code\repos\condron\StreamStore\tests\Conformance\Grpc\index_stream_subscription_resolve.cs:line 38
+--- End of stack trace from previous location ---
+
+Test Run Failed.
+Total tests: 109
+     Passed: 91
+     Failed: 18
+ Total time: 1.3597 Minutes

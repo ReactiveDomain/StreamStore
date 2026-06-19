@@ -1,6 +1,5 @@
-using System.Data;
+using System.Data.Common;
 using Grpc.Core;
-using Microsoft.Data.Sqlite;
 using PowerModels.Persistence.Streams;
 
 // ReSharper disable once CheckNamespace
@@ -42,12 +41,12 @@ partial class Streams {
 	}
 
 	private TombstoneResp TombstoneStreamInternal(StreamName streamName, long expectedVersion) {
-		using var transaction = _writeConnection.BeginTransaction(IsolationLevel.Serializable);
-		using var command = new SqliteCommand { Connection = _writeConnection, Transaction = transaction };
+		using var transaction = BeginWriteTransaction();
+		using var command = _writeConnection.CreateCommand();
+		command.Transaction = transaction;
 
 		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(command, streamName);
 
-		// Tombstoning an already hard-deleted stream is rejected regardless of expected version.
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
@@ -56,15 +55,12 @@ partial class Streams {
 			throw RpcExceptions.WrongExpectedVersion("tombstone", streamName.OriginalName, expectedVersion, revision);
 		}
 
-		// Write a tombstone marker so the operation advances the global log position (clients expect the
-		// delete result's LogPosition to be greater than the prior write) and mark the stream deleted.
-		// The marker uses the reserved deleted-stream event number so it never collides with real events.
 		position++;
+		var positionColumn = PositionColumn;
 		command.CommandText =
-			// language=SQLite
-			"""
+			$"""
 			INSERT INTO messages(
-				event_id, stream_id_internal, [position], stream_version, created_utc, [content_type], [type], data, metadata
+				event_id, stream_id_internal, {positionColumn}, stream_version, created_utc, content_type, type, data, metadata
 			)
 			VALUES(
 				@eventId, @id, @position, @streamVersion, @createdUtc, @contentType, @type, @data, @metadata
@@ -73,32 +69,29 @@ partial class Streams {
 			SET deleted = 1
 			WHERE id_internal = @id;
 			""";
-		command.Parameters.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
-		command.Parameters.AddWithValue("@id", streamIdInternal);
-		command.Parameters.AddWithValue("@position", position);
-		command.Parameters.AddWithValue("@streamVersion", long.MaxValue);
-		command.Parameters.AddWithValue("@createdUtc", _systemClock.UtcNow);
-		command.Parameters.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationOctetStream);
-		command.Parameters.AddWithValue("@type", Constants.EventTypes.StreamDeleted);
-		command.Parameters.AddWithValue("@data", Array.Empty<byte>());
-		command.Parameters.AddWithValue("@metadata", Array.Empty<byte>());
+		command.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
+		command.AddWithValue("@id", streamIdInternal);
+		command.AddWithValue("@position", position);
+		command.AddWithValue("@streamVersion", long.MaxValue);
+		command.AddWithValue("@createdUtc", _systemClock.UtcNow.ToString("O"));
+		command.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationOctetStream);
+		command.AddWithValue("@type", Constants.EventTypes.StreamDeleted);
+		command.AddWithValue("@data", Array.Empty<byte>());
+		command.AddWithValue("@metadata", Array.Empty<byte>());
 
 		command.ExecuteNonQueryLogged(_logger);
 
 		command.Parameters.Clear();
 
-		// Hard-deleting a stream also tombstones its metastream so that reads of metadata
-		// ($$<stream>, e.g. GetStreamMetadataAsync) surface StreamDeleted rather than the metadata.
 		var metastream = MetastreamOf(streamName);
 		GetOrCreateStreamHeader(command, metastream);
-		command.CommandText =
-			// language=SQLite
-			"UPDATE streams SET deleted = 1 WHERE id = @metaId;";
-		command.Parameters.AddWithValue("@metaId", metastream.HashedName);
+		command.CommandText = "UPDATE streams SET deleted = 1 WHERE id = @metaId;";
+		command.AddWithValue("@metaId", metastream.HashedName);
 		command.ExecuteNonQueryLogged(_logger);
 
 		command.Parameters.Clear();
 		transaction.Commit();
+		CommitWritePosition(position);
 
 		_activity.Writer.TryWrite(default);
 
@@ -107,25 +100,17 @@ partial class Streams {
 		};
 	}
 
-	// Soft delete: write a $metadata event to the stream's metastream with $tb = long.MaxValue.
-	// This hides every existing event (reads surface StreamNotFound) while leaving the stream
-	// recreatable. The events themselves are NOT physically removed.
 	private DeleteResp DeleteStreamInternal(StreamName streamName, long expectedVersion) {
-		using var transaction = _writeConnection.BeginTransaction(IsolationLevel.Serializable);
-		using var command = new SqliteCommand { Connection = _writeConnection, Transaction = transaction };
+		using var transaction = BeginWriteTransaction();
+		using var command = _writeConnection.CreateCommand();
+		command.Transaction = transaction;
 
 		var (_, revision, _, deleted) = GetOrCreateStreamHeader(command, streamName);
 
-		// A hard-deleted (tombstoned) stream cannot be soft-deleted again.
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
-		// Expected-version check against the stream's current state.
-		//   -2 Any            : always allowed
-		//   -3 StreamExists   : allowed only if the stream currently has events
-		//   -1 NoStream       : allowed only if the stream has never had events
-		//   >=0               : must equal the current version
 		var versionOk = expectedVersion switch {
 			-2 => true,
 			-3 => revision >= 0,
@@ -137,9 +122,11 @@ partial class Streams {
 			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
 		}
 
-		var position = WriteMetadataEvent(command, MetastreamOf(streamName), BuildSoftDeleteMetadata());
+		var position = WriteMetadataEvent(command, MetastreamOf(streamName), BuildSoftDeleteMetadata(),
+			GetLastUsedGlobalPosition(command));
 
 		transaction.Commit();
+		CommitWritePosition(position);
 
 		_activity.Writer.TryWrite(default);
 

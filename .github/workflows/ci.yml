@@ -1,0 +1,270 @@
+name: CI
+
+
+
+on:
+
+  push:
+
+    branches: [main, master]
+
+  pull_request:
+
+
+
+jobs:
+
+  sqlite-fast:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Sqlite fast tiers (shared host + DB)
+
+        run: |
+
+          dotnet test tests/Conformance/Grpc.Sqlite --verbosity normal
+
+          dotnet test tests/Conformance/ReactiveDomain.Sqlite --verbosity normal
+
+          dotnet test tests/Capabilities/Sqlite --verbosity normal
+
+
+
+  sqlite-private:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Sqlite private-server tier
+
+        run: dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+
+
+
+  sqlite-long:
+
+    runs-on: ubuntu-latest
+
+    continue-on-error: true
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Sqlite long-running tier (shared host)
+
+        run: dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+
+
+
+  postgres-fast:
+
+    runs-on: ubuntu-latest
+
+    services:
+
+      postgres:
+
+        image: postgres:16
+
+        env:
+
+          POSTGRES_USER: streamstore
+
+          POSTGRES_PASSWORD: streamstore
+
+          POSTGRES_DB: streamstore_test
+
+        ports:
+
+          - 5432:5432
+
+        options: >-
+
+          --health-cmd "pg_isready -U streamstore -d streamstore_test"
+
+          --health-interval 10s
+
+          --health-timeout 5s
+
+          --health-retries 5
+
+    env:
+
+      STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Postgres fast tiers (shared host + DB)
+
+        run: |
+
+          dotnet test tests/Conformance/Grpc.Postgres --verbosity normal
+
+          dotnet test tests/Conformance/ReactiveDomain.Postgres --verbosity normal
+
+          dotnet test tests/Capabilities/Postgres --verbosity normal
+
+
+
+  postgres-private:
+
+    runs-on: ubuntu-latest
+
+    services:
+
+      postgres:
+
+        image: postgres:16
+
+        env:
+
+          POSTGRES_USER: streamstore
+
+          POSTGRES_PASSWORD: streamstore
+
+          POSTGRES_DB: streamstore_test
+
+        ports:
+
+          - 5432:5432
+
+        options: >-
+
+          --health-cmd "pg_isready -U streamstore -d streamstore_test"
+
+          --health-interval 10s
+
+          --health-timeout 5s
+
+          --health-retries 5
+
+    env:
+
+      STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Postgres private-server tier
+
+        run: dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+
+
+
+  postgres-long:
+
+    runs-on: ubuntu-latest
+
+    continue-on-error: true
+
+    services:
+
+      postgres:
+
+        image: postgres:16
+
+        env:
+
+          POSTGRES_USER: streamstore
+
+          POSTGRES_PASSWORD: streamstore
+
+          POSTGRES_DB: streamstore_test
+
+        ports:
+
+          - 5432:5432
+
+        options: >-
+
+          --health-cmd "pg_isready -U streamstore -d streamstore_test"
+
+          --health-interval 10s
+
+          --health-timeout 5s
+
+          --health-retries 5
+
+    env:
+
+      STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+
+        with:
+
+          dotnet-version: "10.0.x"
+
+      - name: Postgres long-running tier (shared host; known gaps tracked)
+
+        run: dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+
+
+
+  postgres-no-max-position-grep:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - name: Ensure Postgres append path has no per-append MAX(position)
+
+        run: |
+
+          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs 2>/dev/null; then
+
+            echo "Streams.Append.cs must not call MAX(position); use _nextPosition on Postgres"
+
+            exit 1
+
+          fi
+
+          echo "grep gate passed"
+

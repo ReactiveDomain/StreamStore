@@ -1,0 +1,35 @@
+using Microsoft.Extensions.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
+using PowerModels.Persistence.Grpc;
+
+namespace PowerModels.Persistence.Testing;
+
+public sealed class PostgresTestSession : IAsyncDisposable {
+	private readonly string _adminConnectionString;
+	private readonly string _databaseName;
+
+	public Grpc.Streams Streams { get; }
+	public string ConnectionString { get; }
+
+	private PostgresTestSession(string adminConnectionString, string connectionString, string databaseName,
+		Grpc.Streams streams) {
+		_adminConnectionString = adminConnectionString;
+		ConnectionString = connectionString;
+		_databaseName = databaseName;
+		Streams = streams;
+	}
+
+	public static async Task<PostgresTestSession> CreateAsync() {
+		var adminConnectionString = PostgresAdminConnection.Require();
+		var (connectionString, databaseName) =
+			await PostgresTestDatabase.CreateUniqueAsync(adminConnectionString);
+		var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+			NullLogger<Grpc.Streams>.Instance);
+		return new PostgresTestSession(adminConnectionString, connectionString, databaseName, streams);
+	}
+
+	public ValueTask DisposeAsync() {
+		Streams.Dispose();
+		return new ValueTask(PostgresTestDatabase.DropAsync(_adminConnectionString, _databaseName));
+	}
+}
