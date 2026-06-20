@@ -108,6 +108,55 @@ partial class Streams {
 			);
 			""";
 		command.ExecuteNonQueryLogged(_logger);
+
+		command.CommandText =
+			"""
+			CREATE OR REPLACE FUNCTION streamstore_append_batch(
+			    event_id bytea[],
+			    stream_id_internal bigint[],
+			    stream_version bigint[],
+			    msg_position bigint[],
+			    created_utc text[],
+			    content_type text[],
+			    type text[],
+			    data bytea[],
+			    metadata bytea[],
+			    update_stream_id bigint[],
+			    update_version bigint[],
+			    update_msg_position bigint[]
+			) RETURNS bigint
+			LANGUAGE plpgsql
+			AS $$
+			DECLARE
+			    final_position bigint;
+			BEGIN
+			    INSERT INTO messages (
+			        event_id, stream_id_internal, stream_version, position,
+			        created_utc, content_type, type, data, metadata
+			    )
+			    SELECT
+			        t.event_id, t.stream_id_internal, t.stream_version, t.msg_position,
+			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata
+			    FROM unnest(
+			        event_id, stream_id_internal, stream_version, msg_position,
+			        created_utc, content_type, type, data, metadata
+			    ) AS t(
+			        event_id, stream_id_internal, stream_version, msg_position,
+			        created_utc, content_type, type, data, metadata
+			    );
+
+			    UPDATE streams s
+			    SET version = u.version, position = u.msg_position
+			    FROM unnest(update_stream_id, update_version, update_msg_position)
+			        AS u(id_internal, version, msg_position)
+			    WHERE s.id_internal = u.id_internal;
+
+			    SELECT MAX(p) INTO final_position FROM unnest(msg_position) AS p;
+			    RETURN final_position;
+			END;
+			$$;
+			""";
+		command.ExecuteNonQueryLogged(_logger);
 	}
 
 	private void AcquirePostgresWriterLock() {

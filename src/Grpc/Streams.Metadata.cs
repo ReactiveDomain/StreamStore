@@ -19,6 +19,7 @@ partial class Streams {
 
 	private byte[]? GetLatestMetadataJson(DbCommand command, StreamName streamName) {
 		var metastream = MetastreamOf(streamName);
+		command.Parameters.Clear();
 		command.CommandText =
 			"""
 			SELECT m.data
@@ -54,6 +55,7 @@ partial class Streams {
 	}
 
 	private long GetStreamVersion(DbCommand command, StreamName streamName) {
+		command.Parameters.Clear();
 		command.CommandText = "SELECT version FROM streams WHERE id = @id;";
 		command.AddWithValue("@id", streamName.HashedName);
 		var result = command.ExecuteScalarLogged(_logger);
@@ -106,13 +108,18 @@ partial class Streams {
 		return JsonSerializer.SerializeToUtf8Bytes(node);
 	}
 
-	private long WriteMetadataEvent(DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition) {
-		var (metaStreamIdInternal, metaVersion, _, _) = GetOrCreateStreamHeader(command, metastream);
+	private (long position, StreamHeaderCacheEntry header) WriteMetadataEvent(
+		DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition,
+		bool bypassStreamHeaderCache = false) {
+		var (metaStreamIdInternal, metaVersion, _, deleted) = bypassStreamHeaderCache
+			? GetOrCreateStreamHeaderFromDb(command, metastream)
+			: GetOrCreateStreamHeader(command, metastream);
 
 		var position = lastUsedPosition + 1;
 		var newVersion = metaVersion + 1;
 		var positionColumn = PositionColumn;
 
+		command.Parameters.Clear();
 		command.CommandText =
 			$"""
 			INSERT INTO messages(
@@ -138,6 +145,6 @@ partial class Streams {
 		command.ExecuteNonQueryLogged(_logger);
 		command.Parameters.Clear();
 
-		return position;
+		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, deleted));
 	}
 }

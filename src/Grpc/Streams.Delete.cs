@@ -93,6 +93,9 @@ partial class Streams {
 		transaction.Commit();
 		CommitWritePosition(position);
 
+		RemoveStreamHeaderCache(streamName);
+		RemoveStreamHeaderCache(metastream);
+
 		_activity.Writer.TryWrite(default);
 
 		return new TombstoneResp {
@@ -105,7 +108,7 @@ partial class Streams {
 		using var command = _writeConnection.CreateCommand();
 		command.Transaction = transaction;
 
-		var (_, revision, _, deleted) = GetOrCreateStreamHeader(command, streamName);
+		var (_, revision, _, deleted) = GetOrCreateStreamHeaderFromDb(command, streamName);
 
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -122,11 +125,15 @@ partial class Streams {
 			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
 		}
 
-		var position = WriteMetadataEvent(command, MetastreamOf(streamName), BuildSoftDeleteMetadata(),
-			GetLastUsedGlobalPosition(command));
+		var metastream = MetastreamOf(streamName);
+		(var position, var metastreamHeader) = WriteMetadataEvent(command, metastream, BuildSoftDeleteMetadata(),
+			GetLastUsedGlobalPosition(command), bypassStreamHeaderCache: true);
 
 		transaction.Commit();
 		CommitWritePosition(position);
+
+		RemoveStreamHeaderCache(streamName);
+		PutStreamHeaderCache(metastream, metastreamHeader);
 
 		_activity.Writer.TryWrite(default);
 

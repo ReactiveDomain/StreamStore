@@ -75,6 +75,62 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			new FakeServerCallContext(CancellationToken.None));
 	}
 
+	public async Task DeleteAsync(string stream, long expectedRevision) {
+		var options = new DeleteReq.Types.Options {
+			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
+		};
+		switch (expectedRevision) {
+			case -2:
+				options.Any = new Empty();
+				break;
+			case -1:
+				options.NoStream = new Empty();
+				break;
+			default:
+				options.Revision = (ulong)expectedRevision;
+				break;
+		}
+
+		await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
+	}
+
+	public long QueryStreamVersion(string stream) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText = "SELECT version FROM streams WHERE id = @id;";
+		AddParameter(command, "@id", ComputeStreamNameHash(stream));
+		return command.ExecuteScalar() switch {
+			long l => l,
+			int i => i,
+			_ => -1
+		};
+	}
+
+	public long? QueryStreamVersionByOriginalName(string idOriginal) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText = "SELECT version FROM streams WHERE id_original = @id_original LIMIT 1;";
+		AddParameter(command, "@id_original", idOriginal);
+		return command.ExecuteScalar() switch {
+			long l => l,
+			int i => i,
+			_ => null
+		};
+	}
+
+	private static void AddParameter(DbCommand command, string name, object value) {
+		var parameter = command.CreateParameter();
+		parameter.ParameterName = name;
+		parameter.Value = value;
+		command.Parameters.Add(parameter);
+	}
+
+	public static string ComputeStreamNameHash(string stream) =>
+		Grpc.Streams.StreamNameHashForTests(stream);
+
+	public bool TryGetHeaderCacheVersion(string originalName, out long version) =>
+		Streams.TryGetStreamHeaderCacheForTests(originalName, out version);
+
 	private static AppendReq.Types.Options BuildOptions(string stream, long expectedVersion) {
 		var options = new AppendReq.Types.Options {
 			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }

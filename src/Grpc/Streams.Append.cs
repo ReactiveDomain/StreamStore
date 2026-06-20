@@ -1,8 +1,4 @@
-using System.Buffers;
 using System.Data.Common;
-using System.Runtime.InteropServices;
-using System.Text;
-using Google.Protobuf;
 using Grpc.Core;
 using PowerModels.Persistence.Streams;
 using Uuid = KurrentDB.Client.Uuid;
@@ -128,204 +124,6 @@ partial class Streams {
 		return result;
 	}
 
-	private AppendResp AppendToStreamCore(StreamName streamName, long expectedVersion,
-		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
-		using var streamScope = _logger.BeginScope(new {
-			streamName, expectedVersion
-		});
-
-		using var transaction = BeginWriteTransaction();
-		using var command = _writeConnection.CreateCommand();
-		command.Transaction = transaction;
-
-		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(command, streamName);
-
-		if (_logger.IsEnabled(LogLevel.Trace)) {
-			_logger.LogTrace("Stream header: id={streamIdInternal}, revision={revision}, position={position}",
-				streamIdInternal, revision, position);
-		}
-
-		if (deleted) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
-		}
-
-		var revisionBeforeAppend = revision;
-		var softDeletedStream = !IsMetastream(streamName) && IsSoftDeleted(command, streamName);
-		var softDeletedMeta = IsMetastream(streamName) && IsSoftDeleted(command, OriginalStreamOf(streamName));
-
-		if (softDeletedStream && expectedVersion == -3) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
-		}
-
-		var streamExistsSatisfied = expectedVersion == -3
-		                            && (revision >= 0 || GetStreamVersion(command, MetastreamOf(streamName)) >= 0);
-
-		var versionOk = expectedVersion == -2 || expectedVersion == revision
-		                                      || (softDeletedStream && expectedVersion == -1)
-		                                      || streamExistsSatisfied;
-
-		if (!versionOk) {
-			if (_logger.IsEnabled(LogLevel.Trace)) {
-				_logger.LogTrace("Append failed due to wrong expected version {expectedVersion}: {revision}",
-					expectedVersion, revision);
-			}
-
-			return BuildWrongExpectedVersionResponse(expectedVersion, revision);
-		}
-
-		var categoryByteString = ByteString.CopyFromUtf8($"$ce-{streamName.Category}");
-		var categoryStreamName = StreamName.Create(categoryByteString);
-		var categoryMessageBytes = ArrayPool<byte>.Shared.Rent(categoryByteString.Span.Length + 16);
-
-		var writeCategoryLink = streamName.OriginalName.Contains('-');
-
-		try {
-			categoryByteString.Span.CopyTo(categoryMessageBytes);
-
-			var (categoryStreamIdInternal, categoryVersionInternal, _, _) = writeCategoryLink
-				? GetOrCreateStreamHeader(command, categoryStreamName)
-				: (0L, -1L, 0L, false);
-
-			var positionColumn = PositionColumn;
-			var insertSql =
-				$"""
-				INSERT INTO messages(
-					event_id,
-					stream_id_internal,
-				    {positionColumn},
-				    stream_version,
-				    created_utc,
-				    content_type,
-				    type,
-				    data,
-				    metadata
-				)
-				VALUES(
-				    @eventId,
-				    @id,
-				    @position,
-				    @streamVersion,
-				    @createdUtc,
-				    @contentType,
-				    @type,
-				    @data,
-				    @metadata
-				);
-				UPDATE streams
-				SET version = @streamVersion, {positionColumn} = @position
-				WHERE streams.id_internal = @id;
-				""";
-
-			foreach (var (eventId, eventType, contentType, data, metadata) in events) {
-				using var scope = _logger.BeginScope(new {
-					eventId, eventType
-				});
-
-				var refEventId = eventId;
-
-				Span<long> msbLsb = MemoryMarshal.Cast<Uuid, long>(MemoryMarshal.CreateSpan(ref refEventId, 1));
-
-				var eventTypeByteStream = ByteString.CopyFromUtf8($"$et-{eventType}");
-				var eventTypeStreamName = StreamName.Create(eventTypeByteStream);
-				var eventTypeMessageBytes = ArrayPool<byte>.Shared.Rent(eventTypeByteStream.Span.Length + 16);
-
-				try {
-					var eventTypeNameLength = eventTypeByteStream.Span.Length;
-					eventTypeByteStream.Span.CopyTo(eventTypeMessageBytes);
-
-					BitConverter.TryWriteBytes(eventTypeMessageBytes.AsSpan(eventTypeNameLength), msbLsb[0]);
-					BitConverter.TryWriteBytes(eventTypeMessageBytes.AsSpan(eventTypeNameLength + sizeof(long)),
-						msbLsb[1]);
-
-					var eventTypeEventId = _eventTypeDeterministicGuidGenerator.Create(
-						eventTypeMessageBytes.AsSpan(0, eventTypeNameLength + 16));
-
-					var categoryNameLength = categoryByteString.Span.Length;
-					BitConverter.TryWriteBytes(categoryMessageBytes.AsSpan(categoryNameLength), msbLsb[0]);
-					BitConverter.TryWriteBytes(categoryMessageBytes.AsSpan(categoryNameLength + sizeof(long)),
-						msbLsb[1]);
-
-					var categoryEventId = writeCategoryLink
-						? _categoryDeterministicGuidGenerator.Create(
-							categoryMessageBytes.AsSpan(0, categoryNameLength + 16))
-						: default;
-
-					var (eventTypeStreamIdInternal, eventTypeVersionInternal, _, _) =
-						GetOrCreateStreamHeader(command, eventTypeStreamName);
-
-					var createdUtc = _systemClock.UtcNow;
-
-					command.CommandText = insertSql;
-
-					var streamIdInternalParam = command.AddWithValue("@id", streamIdInternal);
-					var eventIdParam = command.AddWithValue("@eventId", eventId.ToGuid().ToByteArray());
-					var positionParam = command.AddWithValue("@position", ++position);
-					var streamVersionParam = command.AddWithValue("@streamVersion", ++revision);
-					command.AddWithValue("@createdUtc", createdUtc.ToString("O"));
-					var contentTypeParam = command.AddWithValue("@contentType", contentType);
-					var typeParam = command.AddWithValue("@type", eventType);
-					var dataParam = command.AddWithValue("@data", data);
-					var metadataParam = command.AddWithValue("@metadata", metadata);
-
-					if (_logger.IsEnabled(LogLevel.Trace)) {
-						_logger.LogTrace("Appending to stream @{revision} and position {position}", revision, position);
-					}
-
-					command.ExecuteNonQueryLogged(_logger);
-
-					typeParam.Value = Constants.EventTypes.LinkTo;
-					dataParam.Value = Encoding.UTF8.GetBytes($"{revision}@{streamName.OriginalName}");
-					metadataParam.Value = Array.Empty<byte>();
-					contentTypeParam.Value = Constants.Metadata.ContentTypes.ApplicationOctetStream;
-
-					streamIdInternalParam.Value = eventTypeStreamIdInternal;
-					eventIdParam.Value = eventTypeEventId.ToByteArray();
-					positionParam.Value = ++position;
-					streamVersionParam.Value = eventTypeVersionInternal + 1;
-
-					command.ExecuteNonQueryLogged(_logger);
-
-					if (writeCategoryLink) {
-						streamIdInternalParam.Value = categoryStreamIdInternal;
-						eventIdParam.Value = categoryEventId.ToByteArray();
-						positionParam.Value = ++position;
-						streamVersionParam.Value = ++categoryVersionInternal;
-
-						command.ExecuteNonQueryLogged(_logger);
-					}
-
-					command.Parameters.Clear();
-				} finally {
-					ArrayPool<byte>.Shared.Return(eventTypeMessageBytes);
-				}
-			}
-
-			if (softDeletedStream) {
-				var existingMeta = GetLatestMetadataJson(command, streamName);
-				position = WriteMetadataEvent(command, MetastreamOf(streamName),
-					WithTruncateBefore(existingMeta, revisionBeforeAppend + 1), position);
-			} else if (softDeletedMeta) {
-				var originalStream = OriginalStreamOf(streamName);
-				var recreateFrom = GetStreamVersion(command, originalStream) + 1;
-				var existingMeta = GetLatestMetadataJson(command, originalStream);
-				position = WriteMetadataEvent(command, streamName, WithTruncateBefore(existingMeta, recreateFrom),
-					position);
-			}
-
-			transaction.Commit();
-			CommitWritePosition(position);
-
-			return new() {
-				Success = new() {
-					CurrentRevision = (ulong)revision,
-					Position = new() { CommitPosition = (ulong)position, PreparePosition = (ulong)position }
-				}
-			};
-		} finally {
-			ArrayPool<byte>.Shared.Return(categoryMessageBytes);
-		}
-	}
-
 	private AppendResp BuildWrongExpectedVersionResponse(long expectedVersion, long currentRevision) {
 		var response = new AppendResp { WrongExpectedVersion = new() };
 
@@ -361,43 +159,53 @@ partial class Streams {
 		return response;
 	}
 
+	// DB-only header lookup; does not read or write the in-memory cache. Used inside uncommitted
+	// host-side writes where callers publish cache entries explicitly after commit.
 	private (long id, long version, long position, bool deleted)
-		GetOrCreateStreamHeader(DbCommand command, StreamName streamName) {
-		var position = _backend == StorageBackend.Postgres ? _nextPosition : 0L;
-		if (_backend == StorageBackend.Postgres) {
-			command.CommandText =
-				"""
-				SELECT id_internal, version, deleted
-				FROM streams
-				WHERE id = @id;
-				""";
-		} else {
-			command.CommandText =
-				$"""
-				SELECT MAX({PositionColumn})
-				FROM messages;
+		GetOrCreateStreamHeaderFromDb(DbCommand command, StreamName streamName) =>
+		LoadStreamHeaderFromDb(command, streamName);
 
-				SELECT id_internal, version, deleted
-				FROM streams
-				WHERE id = @id;
-				""";
+	// Read-through cache: the single write loop is the only mutator, so a cached header is authoritative.
+	// Serve it on a hit and touch the DB only on a miss. Position is never cached — it always reflects the
+	// latest committed global position. batchOverlay supplies in-flight headers for streams touched earlier
+	// in the same append batch and takes priority over the persistent cache.
+	private (long id, long version, long position, bool deleted)
+		GetOrCreateStreamHeader(DbCommand command, StreamName streamName,
+			Dictionary<string, StreamHeaderCacheEntry>? batchOverlay = null) {
+		if (batchOverlay?.TryGetValue(streamName.HashedName, out var overlay) == true) {
+			return (overlay.IdInternal, overlay.Version, CurrentGlobalPosition(command), overlay.Deleted);
 		}
 
+		if (_streamHeaderCache.TryGetValue(streamName.HashedName, out var cached)) {
+			return (cached.IdInternal, cached.Version, CurrentGlobalPosition(command), cached.Deleted);
+		}
+
+		var (idInternal, version, position, deleted) = LoadStreamHeaderFromDb(command, streamName);
+		PutStreamHeaderCache(streamName, idInternal, version, deleted);
+		return (idInternal, version, position, deleted);
+	}
+
+	private long CurrentGlobalPosition(DbCommand command) =>
+		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPosition(command);
+
+	private (long id, long version, long position, bool deleted)
+		LoadStreamHeaderFromDb(DbCommand command, StreamName streamName) {
+		var position = _backend == StorageBackend.Postgres
+			? _nextPosition
+			: ReadGlobalMaxPosition(command);
+
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT id_internal, version, deleted
+			FROM streams
+			WHERE id = @id;
+			""";
 		command.AddWithValue("@id", streamName.HashedName);
 
 		using var reader = command.ExecuteReaderLogged(_logger);
-		if (_backend == StorageBackend.Sqlite) {
-			reader.Read();
-			position = reader.IsDBNull(0) ? 0 : reader.GetInt64(0);
-			reader.NextResult();
-		}
-
 		if (reader.Read()) {
 			command.Parameters.Clear();
-			if (_backend == StorageBackend.Postgres) {
-				return (reader.GetInt64(0), reader.GetInt64(1), position, reader.GetInt64(2) != 0);
-			}
-
 			return (reader.GetInt64(0), reader.GetInt64(1), position, reader.GetInt64(2) != 0);
 		}
 
