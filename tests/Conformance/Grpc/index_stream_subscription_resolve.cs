@@ -1,54 +1,54 @@
 using System.Collections.Concurrent;
+using System.Threading;
 using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-// Regression guard for resolved-link ($ce-/$et-) stream subscriptions. A catch-up subscription to a
-// projection stream must resume by the OriginalEvent (the link's) position in that stream, NOT by the
-// resolved target event's revision. A regression advanced the cursor by the target revision; with a
-// SINGLE source stream the target revision happens to equal the link position so the bug is masked, but
-// with MULTIPLE source streams (positions in $et-/$ce- diverge from per-stream revisions) the cursor
-// rewinds and the subscription re-delivers in an endless loop. This test uses two source streams so the
-// positions diverge, and asserts each event is delivered exactly once.
 [Trait("Category", "Network")]
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class index_stream_subscription_resolve : KurrentDBClientFixture {
 	protected override Task Given() => Task.CompletedTask;
 	protected override Task When() => Task.CompletedTask;
 
 	[Fact]
 	public async Task event_type_subscription_does_not_reloop_across_streams() {
+		var eventType = $"idx{Guid.NewGuid():N}";
 		var streamA = GetStreamName() + "-a";
 		var streamB = GetStreamName() + "-b";
+		var eventsA = CreateTestEvents(2, type: eventType).ToArray();
+		var eventsB = CreateTestEvents(2, type: eventType).ToArray();
+		var expectedIds = AllTestResults.ExpectedEventIds(eventsA.Concat(eventsB));
+		var indexStream = $"$et-{eventType}";
 
 		var seen = new ConcurrentQueue<Uuid>();
 		var reachedFour = new TaskCompletionSource();
+		var delivered = 0;
 
-		var indexTail = await SubscriptionTestSetup.EventTypeIndexTailAsync(Client);
+		var indexTail = await SubscriptionTestSetup.EventTypeIndexTailAsync(Client, eventType);
 
-		// Two events on A (revisions 0,1) before subscribing.
-		await Client.AppendToStreamAsync(streamA, StreamState.NoStream, CreateTestEvents(2)).WithTimeout();
+		await Client.AppendToStreamAsync(streamA, StreamState.NoStream, eventsA).WithTimeout();
 
-		using var subscription = await Client.SubscribeToStreamAsync($"$et-{TestEventType}", FromStream.After(indexTail),
-			EventAppeared, resolveLinkTos: true, userCredentials: TestCredentials.Root).WithTimeout();
+		using var subscription = await Client.SubscribeToStreamAsync(indexStream,
+				SubscriptionTestSetup.EventTypeIndexSubscribeFrom(indexTail),
+				EventAppeared, resolveLinkTos: true, userCredentials: TestCredentials.Root).WithTimeout();
 
-		// Two events on B (revisions 0,1) after subscribing: their $et positions are 2,3 but their source
-		// revisions are 0,1 — the exact divergence that made the buggy cursor rewind.
-		await Client.AppendToStreamAsync(streamB, StreamState.NoStream, CreateTestEvents(2)).WithTimeout();
+		await Client.AppendToStreamAsync(streamB, StreamState.NoStream, eventsB).WithTimeout();
 
 		await reachedFour.Task.WithTimeout(TimeSpan.FromSeconds(10));
 
-		// Give any (buggy) re-delivery loop time to produce duplicates, then assert exactly four uniques.
 		await Task.Delay(500);
 		subscription.Dispose();
 
-		Assert.Equal(4, seen.Count);
+		Assert.Equal(4, delivered);
 		Assert.Equal(4, seen.Distinct().Count());
+		Assert.Equal(4, seen.Count);
 
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
+			if (!AllTestResults.IsExpectedEventId(e.Event.EventId, expectedIds)) {
+				return Task.CompletedTask;
+			}
+
 			seen.Enqueue(e.Event.EventId);
-			if (seen.Count >= 4) {
+			if (Interlocked.Increment(ref delivered) >= 4) {
 				reachedFour.TrySetResult();
 			}
 

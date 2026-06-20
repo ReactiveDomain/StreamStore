@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_to_all : IAsyncLifetime {
 	private readonly Fixture _fixture;
 
@@ -15,8 +13,8 @@ public class subscribe_to_all : IAsyncLifetime {
 	public async Task calls_subscription_dropped_when_disposed() {
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
 
-		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.Start,
-				EventAppeared, false, SubscriptionDropped)
+		using var subscription = await _fixture.Client
+			.SubscribeToAllAsync(FromAll.End, EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
 		if (dropped.Task.IsCompleted) {
@@ -42,8 +40,8 @@ public class subscribe_to_all : IAsyncLifetime {
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
 		var expectedException = new Exception("Error");
 
-		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.Start,
-				EventAppeared, false, SubscriptionDropped)
+		using var subscription = await _fixture.Client
+			.SubscribeToAllAsync(FromAll.End, EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents());
@@ -69,14 +67,15 @@ public class subscribe_to_all : IAsyncLifetime {
 		var afterEvents = _fixture.CreateTestEvents(10).ToArray();
 		var expectedEvents = beforeEvents.Concat(afterEvents).ToArray();
 		var expectedIds = AllTestResults.ExpectedEventIds(expectedEvents);
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
 
 		foreach (var @event in beforeEvents) {
 			await _fixture.Client.AppendToStreamAsync($"stream-{@event.EventId:n}", StreamState.NoStream,
 				[@event]);
 		}
 
-		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.Start,
-				EventAppeared, false, SubscriptionDropped)
+		using var subscription = await _fixture.Client
+			.SubscribeToAllAsync(FromAll.After(tail), EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
 		foreach (var @event in afterEvents) {

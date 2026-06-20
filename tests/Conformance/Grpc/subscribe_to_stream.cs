@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_to_stream : IClassFixture<subscribe_to_stream.Fixture> {
 	private readonly Fixture _fixture;
 

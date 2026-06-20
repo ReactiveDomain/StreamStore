@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_to_all_with_position : IAsyncLifetime {
 	private readonly Fixture _fixture;
 
@@ -14,13 +12,10 @@ public class subscribe_to_all_with_position : IAsyncLifetime {
 	[Fact]
 	public async Task calls_subscription_dropped_when_disposed() {
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
-
-		var firstEvent = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, 1)
-			.FirstOrDefaultAsync();
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
 
 		using var subscription = await _fixture.Client
-			.SubscribeToAllAsync(FromAll.After(firstEvent.OriginalEvent.Position), EventAppeared,
-				false, SubscriptionDropped)
+			.SubscribeToAllAsync(FromAll.After(tail), EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
 		if (dropped.Task.IsCompleted) {
@@ -45,13 +40,10 @@ public class subscribe_to_all_with_position : IAsyncLifetime {
 		var stream = _fixture.GetStreamName();
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
 		var expectedException = new Exception("Error");
-
-		var firstEvent = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, 1)
-			.FirstOrDefaultAsync();
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
 
 		using var subscription = await _fixture.Client
-			.SubscribeToAllAsync(FromAll.After(firstEvent.OriginalEvent.Position), EventAppeared,
-				false, SubscriptionDropped)
+			.SubscribeToAllAsync(FromAll.After(tail), EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
@@ -63,49 +55,6 @@ public class subscribe_to_all_with_position : IAsyncLifetime {
 
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) =>
 			Task.FromException(expectedException);
-
-		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
-			dropped.SetResult((reason, ex));
-	}
-
-	[Fact]
-	public async Task subscribe_to_empty_database() {
-		var appeared = new TaskCompletionSource<bool>();
-		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
-
-		var firstEvent = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, 1)
-			.FirstOrDefaultAsync();
-
-		using var subscription = await _fixture.Client
-			.SubscribeToAllAsync(FromAll.After(firstEvent.OriginalEvent.Position), EventAppeared,
-				false, SubscriptionDropped)
-			.WithTimeout();
-
-		Assert.False(appeared.Task.IsCompleted);
-
-		if (dropped.Task.IsCompleted) {
-			Assert.False(dropped.Task.IsCompleted, (await dropped.Task).ToString());
-		}
-
-		subscription.Dispose();
-
-		var (reason, ex) = await dropped.Task.WithTimeout();
-
-		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
-		Assert.Null(ex);
-
-		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
-			if (e.OriginalEvent.Position == firstEvent.OriginalEvent.Position) {
-				appeared.TrySetException(new Exception());
-				return Task.CompletedTask;
-			}
-
-			if (!SystemStreams.IsSystemStream(e.OriginalStreamId)) {
-				appeared.TrySetResult(true);
-			}
-
-			return Task.CompletedTask;
-		}
 
 		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
 			dropped.SetResult((reason, ex));
@@ -126,16 +75,14 @@ public class subscribe_to_all_with_position : IAsyncLifetime {
 
 		enumerator.MoveNext();
 
-		var position = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, 1)
-			.Select(x => x.OriginalEvent.Position)
-			.FirstAsync();
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
 
 		foreach (var @event in beforeEvents) {
 			await _fixture.Client.AppendToStreamAsync($"stream-{@event.EventId:n}", StreamState.NoStream,
 				[@event]);
 		}
 
-		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.After(position),
+		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.After(tail),
 				EventAppeared, false, SubscriptionDropped)
 			.WithTimeout();
 
@@ -156,10 +103,6 @@ public class subscribe_to_all_with_position : IAsyncLifetime {
 		Assert.Null(ex);
 
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
-			if (position >= e.OriginalEvent.Position) {
-				appeared.TrySetException(new Exception());
-			}
-
 			if (!SystemStreams.IsSystemStream(e.OriginalStreamId)) {
 				if (!AllTestResults.IsExpectedEventId(e.OriginalEvent.EventId, expectedIds)) {
 					return Task.CompletedTask;

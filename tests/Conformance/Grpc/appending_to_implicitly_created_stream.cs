@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class appending_to_implicitly_created_stream
 	: IClassFixture<appending_to_implicitly_created_stream.Fixture> {
 	private readonly Fixture _fixture;
@@ -135,8 +133,8 @@ public class appending_to_implicitly_created_stream
 
 		var events = _fixture.CreateTestEvents().ToArray();
 
-		await Task.Delay(TimeSpan.FromSeconds(30));
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
+		// Idempotency is keyed on event id (UNIQUE stream_id_internal, event_id) — no sliding window.
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, events.Take(1));
 
 		var count = await _fixture.Client

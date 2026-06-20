@@ -3,8 +3,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	private readonly Fixture _fixture;
 	private readonly JsonDocument _customMetadata;

@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_to_all_live : IAsyncLifetime {
 	private readonly Fixture _fixture;
 
@@ -55,40 +53,6 @@ public class subscribe_to_all_live : IAsyncLifetime {
 
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) =>
 			Task.FromException(expectedException);
-
-		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
-			dropped.SetResult((reason, ex));
-	}
-
-	[Fact]
-	public async Task subscribe_to_empty_database() {
-		var appeared = new TaskCompletionSource<bool>();
-		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
-
-		using var subscription = await _fixture.Client
-			.SubscribeToAllAsync(FromAll.End, EventAppeared, false, SubscriptionDropped)
-			.WithTimeout();
-
-		Assert.False(appeared.Task.IsCompleted);
-
-		if (dropped.Task.IsCompleted) {
-			Assert.False(dropped.Task.IsCompleted, (await dropped.Task).ToString());
-		}
-
-		subscription.Dispose();
-
-		var (reason, ex) = await dropped.Task.WithTimeout();
-
-		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
-		Assert.Null(ex);
-
-		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
-			if (!SystemStreams.IsSystemStream(e.OriginalStreamId)) {
-				appeared.TrySetResult(true);
-			}
-
-			return Task.CompletedTask;
-		}
 
 		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
 			dropped.SetResult((reason, ex));

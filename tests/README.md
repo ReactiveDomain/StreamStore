@@ -20,9 +20,10 @@ Conformance tests on both backends hit **one shared gRPC host + one database** p
 
 | Tier | Filter | Host | CI job |
 | --- | --- | --- | --- |
-| **Fast** (default) | `Category!=LongRunning&Category!=PrivateServer` | Shared | `*-fast` (merge gate) |
+| **Fast** (default) | `Category!=LongRunning&Category!=PrivateServer&Category!=DedicatedDatabase` | Shared | `*-fast` (merge gate) |
 | **PrivateServer** | `Category=PrivateServer` | Private host + isolated store | `*-private` |
-| **LongRunning** | `Category=LongRunning` | Shared (serial subscription collection) | `*-long` (informational) |
+| **DedicatedDatabase** | `Category=DedicatedDatabase` | Private host + isolated store | `*-dedicated` |
+| **LongRunning** | `Category=LongRunning` | Shared | `*-long` (informational) |
 
 `Capabilities/*` always uses an isolated store (backup/WAL/lock mechanics).
 
@@ -42,6 +43,8 @@ Do not pipe `dotnet test` through `Select-Object -Last` on Windows — it buffer
 
 **Benchmarks, slow tests, and known Sqlite failures:** [benchmarks-and-failures.md](benchmarks-and-failures.md) (updated 2026-06-19).
 
+**Why tests leave the shared fast path (intrinsic blockers, root patterns):** [shared-fast-path-blockers.md](shared-fast-path-blockers.md).
+
 ---
 
 ### Scenario: local dev loop (~30s)
@@ -57,7 +60,7 @@ dotnet test tests/Capabilities/Sqlite
 dotnet test tests/Capabilities/Postgres
 ```
 
-Shell default filter: `Category!=LongRunning&Category!=PrivateServer`. One shared host + one DB per backend for the run.
+Shell default filter: `Category!=LongRunning&Category!=PrivateServer&Category!=DedicatedDatabase`. One shared host + one DB per backend for the run.
 
 ---
 
@@ -72,15 +75,28 @@ dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=Pr
 
 ---
 
-### Scenario: long-running / subscription tests (~1 min)
+### Scenario: dedicated-database tests (~10s)
 
-**When:** subscriptions, large `$all` reads, deliberate delays.
+**When:** empty-store edge cases (e.g. `$all` subscribe on a database with no user events).
 
-Runs on the **shared host** with `[Collection("SharedSubscription")]` (serial within tier).
+```bash
+dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=DedicatedDatabase"
+dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=DedicatedDatabase"
+```
+
+---
+
+### Scenario: long-running tests (~30s)
+
+**When:** large aggregate reads / writes (ReactiveDomain only on gRPC long tier).
+
+Runs on the **shared host** (ReactiveDomain) or isolated store as appropriate.
 
 ```bash
 dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning"
 dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning"
+dotnet test tests/Conformance/ReactiveDomain.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning"
+dotnet test tests/Conformance/ReactiveDomain.Postgres /p:VSTestTestCaseFilter="Category=LongRunning"
 ```
 
 ---
@@ -100,10 +116,12 @@ dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter=
 | --- | --- | --- |
 | `sqlite-fast` | Sqlite fast tier (gRPC + RD + capabilities) | **Required** |
 | `sqlite-private` | `Category=PrivateServer` | **Required** |
-| `sqlite-long` | LongRunning shared-host tier | Informational |
+| `sqlite-dedicated` | `Category=DedicatedDatabase` | **Required** |
+| `sqlite-long` | LongRunning tier | Informational |
 | `postgres-fast` | Postgres fast tier (gRPC + RD + capabilities) | **Required** |
 | `postgres-private` | `Category=PrivateServer` | **Required** |
-| `postgres-long` | LongRunning shared-host tier | Informational |
+| `postgres-dedicated` | `Category=DedicatedDatabase` | **Required** |
+| `postgres-long` | LongRunning tier | Informational |
 | `postgres-no-max-position-grep` | No `MAX(position)` in append path | **Required** |
 
 ---
@@ -113,7 +131,8 @@ dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter=
 | Goal | Command |
 | --- | --- |
 | Fast feedback (either backend) | `dotnet test tests/Conformance/Grpc.{Sqlite\|Postgres}` |
-| After changing subscriptions | `… /p:VSTestTestCaseFilter="Category=LongRunning"` |
+| After changing empty-store subscriptions | `… /p:VSTestTestCaseFilter="Category=DedicatedDatabase"` |
+| After changing large-volume RD tests | `… /p:VSTestTestCaseFilter="Category=LongRunning"` |
 | After changing server restart/limits | `… /p:VSTestTestCaseFilter="Category=PrivateServer"` |
 
 ## Adding tests
@@ -121,4 +140,4 @@ dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter=
 - **Behavior that must hold on every backend** → `Conformance/Grpc` or `Conformance/ReactiveDomain` (runs in both Sqlite and Postgres shells).
 - **Backend-specific mechanics** → `Capabilities/Sqlite` or `Capabilities/Postgres`.
 - **Needs private host** (stop/restart, custom limits, dual-server) → `[Trait("Category", "PrivateServer")]` + `RequiresPrivateTestServer` on fixture.
-- **Subscriptions on shared store** → `[Collection("SharedSubscription")]` (serial within tier).
+- **Needs isolated empty store** (empty-database edge cases) → `[Trait("Category", "DedicatedDatabase")]` + `RequiresDedicatedDatabase` on fixture.

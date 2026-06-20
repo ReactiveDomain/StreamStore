@@ -3,8 +3,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class read_all_events_forward_with_linkto_passed_max_count
 	: IClassFixture<read_all_events_forward_with_linkto_passed_max_count.Fixture> {
 	private readonly Fixture _fixture;
@@ -19,8 +17,8 @@ public class read_all_events_forward_with_linkto_passed_max_count
 	}
 
 	public class Fixture : KurrentDBClientFixture {
-		private const string DeletedStream = nameof(DeletedStream);
-		private const string LinkedStream = nameof(LinkedStream);
+		public string DeletedStream { get; } = $"{nameof(read_all_events_forward_with_linkto_passed_max_count)}_deleted_{Guid.NewGuid():N}";
+		public string LinkedStream { get; } = $"{nameof(read_all_events_forward_with_linkto_passed_max_count)}_linked_{Guid.NewGuid():N}";
 		public ResolvedEvent[] Events { get; private set; } = [];
 
 		protected override async Task Given() {

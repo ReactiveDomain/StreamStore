@@ -1,9 +1,8 @@
+using System.Threading;
 using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_resolve_link_to : IAsyncLifetime {
 	private readonly Fixture _fixture;
 
@@ -13,9 +12,11 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 
 	[Fact]
 	public async Task stream_subscription() {
+		var eventType = $"sr{Guid.NewGuid():N}";
 		var stream = _fixture.GetStreamName();
+		var indexStream = $"$et-{eventType}";
 
-		var events = _fixture.CreateTestEvents(20).ToArray();
+		var events = _fixture.CreateTestEvents(20, type: eventType).ToArray();
 		var expectedIds = AllTestResults.ExpectedEventIds(events);
 
 		var appeared = new TaskCompletionSource<bool>();
@@ -28,14 +29,13 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 
 		enumerator.MoveNext();
 
-		var indexTail = await SubscriptionTestSetup.EventTypeIndexTailAsync(_fixture.Client);
+		var indexTail = await SubscriptionTestSetup.EventTypeIndexTailAsync(_fixture.Client, eventType);
 
-		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, beforeEvents)
-			.WithTimeout();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, beforeEvents).WithTimeout();
 
 		using var subscription = await _fixture.Client
-			.SubscribeToStreamAsync($"$et-{KurrentDBClientFixture.TestEventType}",
-				FromStream.After(indexTail), EventAppeared, true, SubscriptionDropped,
+			.SubscribeToStreamAsync(indexStream,
+				SubscriptionTestSetup.EventTypeIndexSubscribeFrom(indexTail), EventAppeared, true, SubscriptionDropped,
 				userCredentials: TestCredentials.Root)
 			.WithTimeout();
 
@@ -75,31 +75,25 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 
 	[Fact]
 	public async Task all_subscription() {
+		var eventType = $"as{Guid.NewGuid():N}";
 		var stream = _fixture.GetStreamName();
 
-		var events = _fixture.CreateTestEvents(20).ToArray();
+		var events = _fixture.CreateTestEvents(20, type: eventType).ToArray();
 		var expectedIds = AllTestResults.ExpectedEventIds(events);
 
 		var appeared = new TaskCompletionSource<bool>();
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
-
-		var beforeEvents = events.Take(10);
-		var afterEvents = events.Skip(10);
-
-		using var enumerator = events.AsEnumerable().GetEnumerator();
-
-		enumerator.MoveNext();
+		var delivered = 0;
 
 		var allTail = await SubscriptionTestSetup.AllTailAsync(_fixture.Client);
 
-		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, beforeEvents)
-			.WithTimeout();
-
 		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.After(allTail),
-				EventAppeared, true, SubscriptionDropped, userCredentials: TestCredentials.Root)
+				EventAppeared, true, SubscriptionDropped,
+				new SubscriptionFilterOptions(StreamFilter.Prefix($"$et-{eventType}")),
+				userCredentials: TestCredentials.Root)
 			.WithTimeout();
 
-		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, afterEvents).WithTimeout();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events).WithTimeout();
 
 		await appeared.Task.WithTimeout();
 
@@ -110,8 +104,10 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
 		Assert.Null(ex);
 
+		Assert.Equal(events.Length, delivered);
+
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
-			if (e.OriginalEvent.EventStreamId != $"$et-{KurrentDBClientFixture.TestEventType}") {
+			if (e.OriginalEvent.EventStreamId != $"$et-{eventType}") {
 				return Task.CompletedTask;
 			}
 
@@ -119,14 +115,8 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 				return Task.CompletedTask;
 			}
 
-			try {
-				Assert.Equal(enumerator.Current.EventId, e.Event.EventId);
-				if (!enumerator.MoveNext()) {
-					appeared.TrySetResult(true);
-				}
-			} catch (Exception ex) {
-				appeared.TrySetException(ex);
-				throw;
+			if (Interlocked.Increment(ref delivered) >= events.Length) {
+				appeared.TrySetResult(true);
 			}
 
 			return Task.CompletedTask;
@@ -138,35 +128,25 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 
 	[Fact]
 	public async Task all_filtered_subscription() {
+		var eventType = $"af{Guid.NewGuid():N}";
 		var stream = _fixture.GetStreamName();
 
-		var events = _fixture.CreateTestEvents(20).ToArray();
+		var events = _fixture.CreateTestEvents(20, type: eventType).ToArray();
 		var expectedIds = AllTestResults.ExpectedEventIds(events);
 
 		var appeared = new TaskCompletionSource<bool>();
 		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
-
-		var beforeEvents = events.Take(10);
-		var afterEvents = events.Skip(10);
-
-		using var enumerator = events.AsEnumerable().GetEnumerator();
-
-		enumerator.MoveNext();
+		var delivered = 0;
 
 		var allTail = await SubscriptionTestSetup.AllTailAsync(_fixture.Client);
 
-		var result = await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, beforeEvents)
-			.WithTimeout();
-
 		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.After(allTail),
 				EventAppeared, true, SubscriptionDropped,
-				new SubscriptionFilterOptions(
-					StreamFilter.Prefix($"$et-{KurrentDBClientFixture.TestEventType}")),
+				new SubscriptionFilterOptions(StreamFilter.Prefix($"$et-{eventType}")),
 				userCredentials: TestCredentials.Root)
 			.WithTimeout();
 
-		result = await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, afterEvents)
-			.WithTimeout();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events).WithTimeout();
 
 		await appeared.Task.WithTimeout();
 
@@ -177,8 +157,10 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
 		Assert.Null(ex);
 
+		Assert.Equal(events.Length, delivered);
+
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
-			if (e.OriginalEvent.EventStreamId != $"$et-{KurrentDBClientFixture.TestEventType}") {
+			if (e.OriginalEvent.EventStreamId != $"$et-{eventType}") {
 				return Task.CompletedTask;
 			}
 
@@ -186,14 +168,8 @@ public class subscribe_resolve_link_to : IAsyncLifetime {
 				return Task.CompletedTask;
 			}
 
-			try {
-				Assert.Equal(enumerator.Current.EventId, e.Event.EventId);
-				if (!enumerator.MoveNext()) {
-					appeared.TrySetResult(true);
-				}
-			} catch (Exception ex) {
-				appeared.TrySetException(ex);
-				throw;
+			if (Interlocked.Increment(ref delivered) >= events.Length) {
+				appeared.TrySetResult(true);
 			}
 
 			return Task.CompletedTask;

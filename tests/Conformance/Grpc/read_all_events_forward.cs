@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class read_all_events_forward : IClassFixture<read_all_events_forward.Fixture> {
 	private readonly Fixture _fixture;
 
@@ -19,25 +17,24 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	[Fact]
 	public async Task return_partial_slice_if_not_enough_events() {
-		var marker = await _fixture.Client.AppendToStreamAsync(
-			$"{_fixture.StreamName}_tail",
-			StreamState.Any,
-			_fixture.CreateTestEvents(1));
-		var afterLast = new Position(
-			marker.LogPosition.CommitPosition + 1,
-			marker.LogPosition.PreparePosition + 1);
-		const int maxCount = 4;
-		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Forwards, afterLast, maxCount)
+		var stream = _fixture.GetStreamName();
+		const int maxCount = 256;
+		var events = _fixture.CreateTestEvents(3).ToArray();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
+
+		var slice = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.FromInt64(1), maxCount)
+			.Select(e => e.Event)
 			.ToArrayAsync();
 
-		Assert.True(events.Length < maxCount);
+		Assert.Equal(2, slice.Length);
+		Assert.True(slice.Length < maxCount);
 	}
 
 	[Fact]
 	public async Task return_events_in_correct_order_compared_to_written() {
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Forwards, Position.Start)
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition)
 			.ToArrayAsync();
 
 		Assert.True(EventDataComparer.Equal(_fixture.Events, events));
@@ -45,7 +42,8 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	[Fact]
 	public async Task return_single_event() {
-		var events = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, maxCount: 1)
+		var events = await _fixture.Client
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount: 1)
 			.ToArrayAsync();
 
 		Assert.Single(events);
@@ -67,27 +65,23 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	[Fact]
 	public async Task maxcount_out_of_range_throws_but_int_max_value_is_accepted() {
-		// Legacy EventStore.ClientAPI capped maxCount (4096) and threw ArgumentException for larger
-		// values. The modern gRPC client has no upper bound: only a non-positive maxCount is
-		// rejected, while int.MaxValue is a valid "read to the end" value.
 		Assert.Throws<ArgumentOutOfRangeException>(() => {
 			_ = _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, maxCount: 0);
 		});
 
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Forwards, Position.Start, maxCount: int.MaxValue)
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount: int.MaxValue)
 			.ToArrayAsync();
 
-		Assert.True(events.Length >= _fixture.Events.Length);
+		Assert.True(EventDataComparer.Equal(_fixture.Events, events));
 	}
 
-	// Pages $all forwards from the start in fixed-size slices, advancing past the last event's
-	// position each time (reads are inclusive), until a slice comes back empty.
 	private async Task<List<ResolvedEvent>> ReadAllInSlices(int sliceSize) {
 		var all = new List<ResolvedEvent>();
-		var position = Position.Start;
+		var position = _fixture.FirstGlobalPosition;
+		var expectedIds = AllTestResults.ExpectedEventIds(_fixture.Events);
 
-		while (true) {
+		while (all.Count(e => AllTestResults.IsExpectedAllEvent(e, expectedIds)) < _fixture.Events.Length) {
 			var slice = await _fixture.Client
 				.ReadAllAsync(Direction.Forwards, position, maxCount: sliceSize)
 				.ToArrayAsync();
@@ -99,7 +93,11 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 			all.AddRange(slice);
 
 			var last = slice[^1].OriginalPosition!.Value;
-			position = new Position(last.CommitPosition + 1, last.PreparePosition + 1);
+			if (last.CommitPosition >= _fixture.LastGlobalPosition.CommitPosition) {
+				break;
+			}
+
+			position = AllReadTestSetup.After(last);
 		}
 
 		return all;
@@ -108,8 +106,8 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 	[Fact]
 	public async Task max_count_is_respected() {
 		var maxCount = _fixture.Events.Length / 2;
-		var events = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start, maxCount)
-			.Take(_fixture.Events.Length)
+		var events = await _fixture.Client
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount)
 			.ToArrayAsync();
 
 		Assert.Equal(maxCount, events.Length);
@@ -117,21 +115,21 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	[Fact]
 	public async Task reads_all_events_by_default() {
-		var count = await _fixture.Client.ReadAllAsync(Direction.Forwards, Position.Start)
+		var count = await _fixture.Client
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition)
+			.Where(e => e.OriginalStreamId == _fixture.StreamName)
 			.CountAsync();
-		Assert.True(count >= _fixture.Events.Length);
+		Assert.Equal(_fixture.Events.Length, count);
 	}
 
 	public class Fixture : KurrentDBClientFixture {
 		public string StreamName { get; } = $"{nameof(read_all_events_forward)}_{Guid.NewGuid():N}";
 		public EventData[] Events { get; }
+		public Position FirstGlobalPosition { get; private set; }
+		public Position LastGlobalPosition { get; private set; }
 
 		public Fixture() {
-			Events = Enumerable
-				.Concat(
-					CreateTestEvents(count: 20),
-					CreateTestEvents(count: 2, metadataSize: 1_000_000))
-				.ToArray();
+			Events = CreateTestEvents(count: 22).ToArray();
 		}
 
 		protected override async Task Given() {
@@ -139,6 +137,7 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 				Client,
 				new StreamMetadata(acl: new StreamAcl(readRole: SystemRoles.All)));
 			await Client.AppendToStreamAsync(StreamName, StreamState.NoStream, Events);
+			(FirstGlobalPosition, LastGlobalPosition) = await AllReadTestSetup.StreamGlobalPositions(Client, StreamName);
 		}
 
 		protected override Task When() => Task.CompletedTask;

@@ -2,8 +2,6 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
-[Trait("Category", "LongRunning")]
-[Collection("SharedSubscription")]
 public class subscribe_to_all_filtered_live : IAsyncLifetime {
 	private readonly Fixture _fixture;
 	public subscribe_to_all_filtered_live(ITestOutputHelper outputHelper) {
