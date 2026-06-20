@@ -3,6 +3,12 @@ using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
 
+// A ~16MB oversize upload races the server's gRPC receive-limit abort over HTTP/2. On the shared
+// fast host this upload competes with ~50 parallel tests for one Kestrel host + one serialized
+// writer; under that contention the abort-vs-send race can stall the client past its deadline and
+// the rejection surfaces as DeadlineExceeded instead of ResourceExhausted/Cancelled. Run it on a
+// private isolated host (like append_to_stream_limits / _event_size_limit) so it isn't contended.
+[Trait("Category", "PrivateServer")]
 public class sending_and_receiving_large_messages : IClassFixture<sending_and_receiving_large_messages.Fixture> {
 	private readonly Fixture _fixture;
 
@@ -27,6 +33,9 @@ public class sending_and_receiving_large_messages : IClassFixture<sending_and_re
 
 	public class Fixture : KurrentDBClientFixture {
 		private const int MaximumSize = 16 * 1024 * 1024 - 10000; // magic number
+
+		// Isolated private host: the oversize upload must not race the shared host under parallel load.
+		protected override bool RequiresPrivateTestServer => true;
 
 		public Fixture() : base() {
 

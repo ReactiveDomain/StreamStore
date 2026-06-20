@@ -126,7 +126,11 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 							responseTcs.TrySetResult(AppendToStreamInternal(streamName, expectedVersion, events));
 						} catch (Exception ex) {
 							_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
-							if (IsStreamVersionConstraintViolation(ex)) {
+							// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
+								// same id twice in one batch), both surface as WrongExpectedVersion. On Postgres these
+								// are distinct named constraints; on SQLite both are the generic unique violation.
+								// Either way a raw provider exception must not cross the gRPC edge.
+								if (IsStreamVersionConstraintViolation(ex) || IsStreamEventIdConstraintViolation(ex)) {
 								responseTcs.TrySetException(RpcExceptions.WrongExpectedVersion("append",
 									streamName.ToString(), expectedVersion));
 							} else {

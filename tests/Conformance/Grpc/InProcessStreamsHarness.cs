@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Threading.Channels;
 using Google.Protobuf;
 using Grpc.Core;
@@ -5,7 +6,9 @@ using KurrentDB.Client;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using PowerModels.Persistence.Streams;
+using PowerModels.Persistence.Testing;
 
 namespace PowerModels.Persistence;
 
@@ -17,12 +20,29 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 	// Event type stamped on every appended message. Reads filter on it to exclude the $et-/$ce- link rows.
 	public const string UserEventType = "user-event";
 
-	private readonly FileInfo _file = new(Path.GetTempFileName());
+	// Honors the shell's StorageTarget so an in-process test exercises the same backend the suite is
+	// configured for. SQLite: a temp database file. Postgres: a unique throwaway database (the harness
+	// runs its own Grpc.Streams with its own writer/advisory lock, so it cannot share the shared host's DB).
+	private readonly Grpc.StorageBackend _backend = StorageTarget.Backend;
+	private readonly FileInfo? _file;
+	private readonly string? _adminConnectionString;
+	private readonly string? _connectionString;
+	private readonly string? _databaseName;
 
 	public Grpc.Streams Streams { get; }
 
-	public InProcessStreamsHarness() =>
-		Streams = new Grpc.Streams(_file, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+	public InProcessStreamsHarness() {
+		if (_backend == Grpc.StorageBackend.Postgres) {
+			_adminConnectionString = PostgresAdminConnection.Require();
+			(_connectionString, _databaseName) =
+				PostgresTestDatabase.CreateUniqueAsync(_adminConnectionString).GetAwaiter().GetResult();
+			Streams = new Grpc.Streams(Grpc.StorageOptions.ForPostgres(_connectionString),
+				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+		} else {
+			_file = new FileInfo(Path.GetTempFileName());
+			Streams = new Grpc.Streams(_file, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+		}
+	}
 
 	// Appends the given event labels to a stream. A label is both the event's deterministic id
 	// (MostSignificantBits == LeastSignificantBits == label) and its payload, so re-appending the same
@@ -146,36 +166,54 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 	public long CountByType(string type) {
 		using var connection = OpenData();
 		using var command = connection.CreateCommand();
-		command.CommandText = "SELECT COUNT(*) FROM messages WHERE type = $type";
-		command.Parameters.AddWithValue("$type", type);
-		return (long)command.ExecuteScalar()!;
+		command.CommandText = "SELECT COUNT(*) FROM messages WHERE type = @type";
+		var parameter = command.CreateParameter();
+		parameter.ParameterName = "@type";
+		parameter.Value = type;
+		command.Parameters.Add(parameter);
+		return Convert.ToInt64(command.ExecuteScalar());
 	}
 
 	private long ScalarLong(string sql) {
 		using var connection = OpenData();
 		using var command = connection.CreateCommand();
 		command.CommandText = sql;
-		return (long)command.ExecuteScalar()!;
+		return Convert.ToInt64(command.ExecuteScalar());
 	}
 
-	// A throwaway connection to the live database file for raw assertions. Pooling is off so disposing
-	// it releases the handle; WAL lets it observe everything the harness's write connection committed.
-	private SqliteConnection OpenData() {
-		var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-			DataSource = _file.FullName,
-			Pooling = false
-		}.ToString());
+	// A throwaway connection to the live store for raw assertions. For SQLite, pooling is off so disposing
+	// releases the file handle and WAL lets it observe committed writes; for Postgres it is a plain
+	// connection to the harness's unique database.
+	private DbConnection OpenData() {
+		DbConnection connection = _backend == Grpc.StorageBackend.Postgres
+			? new NpgsqlConnection(_connectionString)
+			: new SqliteConnection(new SqliteConnectionStringBuilder {
+				DataSource = _file!.FullName,
+				Pooling = false
+			}.ToString());
 		connection.Open();
 		return connection;
 	}
 
 	public void Dispose() {
+		// Dispose Streams first: it releases the write connection / advisory lock and the read pool so the
+		// underlying store can be torn down.
 		Streams.Dispose();
+
+		if (_backend == Grpc.StorageBackend.Postgres) {
+			if (_databaseName is not null) {
+				NpgsqlConnection.ClearAllPools();
+				PostgresTestDatabase.DropAsync(_adminConnectionString!, _databaseName).GetAwaiter().GetResult();
+			}
+
+			return;
+		}
+
 		// Pooled connections keep file handles alive; clear them so the temp files can be deleted.
 		SqliteConnection.ClearAllPools();
-		try { _file.Delete(); } catch { /* best effort */ }
-		try { File.Delete(_file.FullName + "-wal"); } catch { /* best effort */ }
-		try { File.Delete(_file.FullName + "-shm"); } catch { /* best effort */ }
+		try { _file!.Delete(); } catch { /* best effort */ }
+		try { File.Delete(_file!.FullName + "-wal"); } catch { /* best effort */ }
+		try { File.Delete(_file!.FullName + "-shm"); } catch { /* best effort */ }
 	}
 }
 

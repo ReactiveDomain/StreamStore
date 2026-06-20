@@ -68,15 +68,18 @@ partial class Streams {
 		CountOptionOneofCase countOptionsCase, ReadDirection readDirection,
 		FilterOptionOneofCase filterOptionsCase,
 		ReadReq.Types.Options options, [EnumeratorCancellation] CancellationToken ct) {
-		using var connection = _readConnectionFactory();
-		using var command = connection.CreateCommand();
+		// Subscriptions manage their own connection lifecycle (and must not pin an idle pooled
+		// connection while parked between catch-up cycles). Only stateless reads use this shared one.
+		var isSubscription = countOptionsCase == CountOptionOneofCase.Subscription;
+		using var connection = isSubscription ? null : _readConnectionFactory();
+		using var command = connection?.CreateCommand();
 
 		var compatibility = (long)(options.ControlOption?.Compatibility ?? 0);
 		var resolveLinks = options.ResolveLinks;
 
 		var enumerable = (streamOptionsCase, countOptionsCase, readDirection) switch {
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadStreamForwards(
-				command,
+				command!,
 				options.Stream.StreamIdentifier,
 				options.Stream.RevisionOptionCase switch {
 					RevisionOptionOneofCase.End => -1,
@@ -85,7 +88,7 @@ partial class Streams {
 				}, (long)options.Count, compatibility, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadStreamBackwards(
-				command,
+				command!,
 				options.Stream.StreamIdentifier,
 				options.Stream.RevisionOptionCase switch {
 					RevisionOptionOneofCase.End => -1,
@@ -94,7 +97,7 @@ partial class Streams {
 				}, (long)options.Count, compatibility, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadAllForwards(
-				command,
+				command!,
 				options.All.AllOptionCase switch {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
@@ -102,7 +105,7 @@ partial class Streams {
 				}, (long)options.Count, resolveLinks,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadAllBackwards(
-				command,
+				command!,
 				options.All.AllOptionCase switch {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
@@ -544,8 +547,6 @@ partial class Streams {
 		using var semaphore = new SemaphoreSlim(0);
 		_subscriptions.TryAdd(subscriptionId, semaphore);
 
-		var subscriptionConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
-
 		try {
 			if (start == -1) {
 				using var connection = _readConnectionFactory();
@@ -567,54 +568,61 @@ partial class Streams {
 			yield return new ReadResp { Confirmation = new() { SubscriptionId = subscriptionId.ToString() } };
 
 			while (true) {
-				var deliveredAny = false;
-				do {
-					deliveredAny = false;
-					if (_backend == StorageBackend.Sqlite) {
-						using var connection = _readConnectionFactory();
-						using var command = connection.CreateCommand();
-						await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-										   long.MaxValue, 0, resolveLinks, filter, ct)) {
-							if (ct.IsCancellationRequested) {
-								yield break;
-							}
+				// Per-cycle read connection. SQLite opens a fresh connection per pass (WAL snapshot
+				// avoidance); Postgres reuses one connection per catch-up cycle and releases it before
+				// parking, so an idle subscription pins no pooled connection.
+				var cycleConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
+				try {
+					var deliveredAny = false;
+					do {
+						deliveredAny = false;
+						if (_backend == StorageBackend.Sqlite) {
+							using var connection = _readConnectionFactory();
+							using var command = connection.CreateCommand();
+							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
+											   long.MaxValue, 0, resolveLinks, filter, ct)) {
+								if (ct.IsCancellationRequested) {
+									yield break;
+								}
 
-							if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
-								yield return readResp;
+								if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
+									yield return readResp;
+								}
+							}
+						} else {
+							using var command = cycleConnection!.CreateCommand();
+							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
+											   long.MaxValue, 0, resolveLinks, filter, ct)) {
+								if (ct.IsCancellationRequested) {
+									yield break;
+								}
+
+								if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
+									yield return readResp;
+								}
 							}
 						}
-					} else {
-						using var command = subscriptionConnection!.CreateCommand();
-						await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-										   long.MaxValue, 0, resolveLinks, filter, ct)) {
-							if (ct.IsCancellationRequested) {
-								yield break;
-							}
 
-							if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
-								yield return readResp;
-							}
+						if (ct.IsCancellationRequested) {
+							yield break;
 						}
-					}
+					} while (deliveredAny);
 
-					if (ct.IsCancellationRequested) {
-						yield break;
-					}
-				} while (deliveredAny);
+					if (!caughtUp) {
+						if (_logger.IsEnabled(LogLevel.Trace)) {
+							_logger.LogTrace("Caught up");
+						}
 
-				if (!caughtUp) {
-					if (_logger.IsEnabled(LogLevel.Trace)) {
-						_logger.LogTrace("Caught up");
+						yield return CaughtUpResponse;
+						caughtUp = true;
 					}
-
-					yield return CaughtUpResponse;
-					caughtUp = true;
+				} finally {
+					cycleConnection?.Dispose();
 				}
 
 				await semaphore.WaitAsync(ct);
 			}
 		} finally {
-			subscriptionConnection?.Dispose();
 			_subscriptions.TryRemove(subscriptionId, out _);
 		}
 	}
@@ -654,8 +662,6 @@ partial class Streams {
 		using var waitHandle = new SemaphoreSlim(0);
 		_subscriptions.TryAdd(subscriptionId, waitHandle);
 
-		var subscriptionConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
-
 		try {
 			if (start == -1) {
 				start = GetMaxLogPosition() + 1;
@@ -668,73 +674,80 @@ partial class Streams {
 			yield return new ReadResp { Confirmation = new() { SubscriptionId = subscriptionId.ToString() } };
 
 			while (true) {
-				var deliveredAny = false;
-				do {
-					deliveredAny = false;
-					if (_backend == StorageBackend.Sqlite) {
-						using var connection = _readConnectionFactory();
-						using var command = connection.CreateCommand();
-						await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
-										   filter, ct)) {
-							if (ct.IsCancellationRequested) {
-								yield break;
-							}
+				// Per-cycle read connection. SQLite opens a fresh connection per pass (WAL snapshot
+				// avoidance); Postgres reuses one connection per catch-up cycle and releases it before
+				// parking, so an idle subscription pins no pooled connection.
+				var cycleConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
+				try {
+					var deliveredAny = false;
+					do {
+						deliveredAny = false;
+						if (_backend == StorageBackend.Sqlite) {
+							using var connection = _readConnectionFactory();
+							using var command = connection.CreateCommand();
+							await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
+											   filter, ct)) {
+								if (ct.IsCancellationRequested) {
+									yield break;
+								}
 
-							if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
-								deliveredAny = true;
-								start = (long)readResp.Event.CommitPosition + 1;
-							}
+								if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
+									deliveredAny = true;
+									start = (long)readResp.Event.CommitPosition + 1;
+								}
 
-							yield return readResp;
+								yield return readResp;
+							}
+						} else {
+							using var command = cycleConnection!.CreateCommand();
+							await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
+											   filter, ct)) {
+								if (ct.IsCancellationRequested) {
+									yield break;
+								}
+
+								if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
+									deliveredAny = true;
+									start = (long)readResp.Event.CommitPosition + 1;
+								}
+
+								yield return readResp;
+							}
 						}
-					} else {
-						using var command = subscriptionConnection!.CreateCommand();
-						await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
-										   filter, ct)) {
-							if (ct.IsCancellationRequested) {
-								yield break;
-							}
 
-							if (readResp.ContentCase == ReadResp.ContentOneofCase.Event) {
-								deliveredAny = true;
-								start = (long)readResp.Event.CommitPosition + 1;
-							}
+						if (ct.IsCancellationRequested) {
+							yield break;
+						}
+					} while (deliveredAny);
 
-							yield return readResp;
+					if (emitCheckpoints) {
+						var scannedPosition = GetMaxLogPosition();
+						if (scannedPosition > lastCheckpointPosition) {
+							lastCheckpointPosition = scannedPosition;
+							yield return new ReadResp {
+								Checkpoint = new() {
+									CommitPosition = (ulong)scannedPosition,
+									PreparePosition = (ulong)scannedPosition
+								}
+							};
 						}
 					}
 
-					if (ct.IsCancellationRequested) {
-						yield break;
-					}
-				} while (deliveredAny);
+					if (!caughtUp) {
+						if (_logger.IsEnabled(LogLevel.Trace)) {
+							_logger.LogTrace("Caught up");
+						}
 
-				if (emitCheckpoints) {
-					var scannedPosition = GetMaxLogPosition();
-					if (scannedPosition > lastCheckpointPosition) {
-						lastCheckpointPosition = scannedPosition;
-						yield return new ReadResp {
-							Checkpoint = new() {
-								CommitPosition = (ulong)scannedPosition,
-								PreparePosition = (ulong)scannedPosition
-							}
-						};
+						yield return CaughtUpResponse;
+						caughtUp = true;
 					}
-				}
-
-				if (!caughtUp) {
-					if (_logger.IsEnabled(LogLevel.Trace)) {
-						_logger.LogTrace("Caught up");
-					}
-
-					yield return CaughtUpResponse;
-					caughtUp = true;
+				} finally {
+					cycleConnection?.Dispose();
 				}
 
 				await waitHandle.WaitAsync(ct);
 			}
 		} finally {
-			subscriptionConnection?.Dispose();
 			_subscriptions.TryRemove(subscriptionId, out _);
 		}
 	}
