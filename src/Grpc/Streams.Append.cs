@@ -173,7 +173,10 @@ partial class Streams {
 		GetOrCreateStreamHeader(DbCommand command, StreamName streamName,
 			Dictionary<string, StreamHeaderCacheEntry>? batchOverlay = null) {
 		if (batchOverlay?.TryGetValue(streamName.HashedName, out var overlay) == true) {
-			return (overlay.IdInternal, overlay.Version, CurrentGlobalPosition(command), overlay.Deleted);
+			// Position is meaningless for an in-flight batch stream (the batch tracks its own running
+			// position) and is discarded by the only caller, so skip the per-event global-position lookup —
+			// a MAX(position) scan on SQLite that would otherwise run once per event in a large append.
+			return (overlay.IdInternal, overlay.Version, 0L, overlay.Deleted);
 		}
 
 		if (_streamHeaderCache.TryGetValue(streamName.HashedName, out var cached)) {

@@ -34,7 +34,16 @@ internal class KurrentDBConnectionWrapper(
 	string? bearerToken,
 	ILogger logger)
 	: IStreamStoreConnection {
-	private readonly KurrentDBClient _client = new(KurrentDBClientSettings.Create(connectionString.ToString()));
+	private readonly KurrentDBClient _client = CreateClient(connectionString);
+
+	private static KurrentDBClient CreateClient(Uri connectionString) {
+		var settings = KurrentDBClientSettings.Create(connectionString.ToString());
+		// Large single-transaction appends/reads (e.g. CanHandleLargeNumberOfEventsInOneTransaction at 50k
+		// events) legitimately take many seconds on the shared host; give operations generous bounded headroom
+		// so they don't trip the default operation deadline under load.
+		settings.DefaultDeadline = TimeSpan.FromMinutes(2);
+		return new KurrentDBClient(settings);
+	}
 
 	private readonly UserCredentials? _userCredentials = bearerToken is null ? null : new UserCredentials(bearerToken);
 
