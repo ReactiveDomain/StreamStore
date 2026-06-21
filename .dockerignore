@@ -1,0 +1,10 @@
+**/bin
+**/obj
+.git
+.github
+.vscode
+.cursor
+test-results
+docs
+*.md
+**/*.user

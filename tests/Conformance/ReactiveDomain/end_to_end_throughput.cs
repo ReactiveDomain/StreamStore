@@ -38,6 +38,51 @@ public sealed class end_to_end_throughput {
 		File.AppendAllText(_logFile, line + Environment.NewLine);
 	}
 
+	// Clean single-writer write-throughput sweep across batch sizes, through the full gRPC pipeline (no
+	// read contention) — directly comparable to the in-process storage sweep, isolating gRPC overhead.
+	[Fact]
+	public void write_sweep() {
+		var sweepLog = Path.Combine(Path.GetTempPath(), "ss-bench-sweep.txt");
+		File.WriteAllText(sweepLog, "");
+
+		void SweepLog(string line) {
+			_out.WriteLine(line);
+			File.AppendAllText(sweepLog, line + Environment.NewLine);
+		}
+
+		var serializer = new JsonMessageSerializer();
+		var aggregate = new TestWoftamAggregate(Guid.NewGuid());
+		aggregate.ProduceEvents(1);
+		var woftamEvent = ((IEventSource)aggregate).TakeEvents().Cast<object>().Last();
+		var woftamSize = serializer.Serialize(woftamEvent).Data.Length;
+		var payload = new byte[15 * woftamSize];
+		Random.Shared.NextBytes(payload);
+
+		EventDataRD[] Batch(int n) {
+			var batch = new EventDataRD[n];
+			for (var i = 0; i < n; i++) {
+				batch[i] = new EventDataRD(Guid.NewGuid(), "BenchEvent", false, payload, Array.Empty<byte>());
+			}
+
+			return batch;
+		}
+
+		SweepLog($"=== backend: {StorageTarget.Backend} (single writer, through gRPC, {15 * woftamSize} B events) ===");
+		foreach (var (batchSize, totalEvents) in new[] { (1, 4_000), (10, 20_000), (50, 50_000), (100, 50_000), (1_000, 50_000) }) {
+			var stream = $"sweep-{batchSize}-{Guid.NewGuid():N}";
+			var batches = totalEvents / batchSize;
+			var sw = Stopwatch.StartNew();
+			for (var b = 0; b < batches; b++) {
+				_conn.AppendToStream(stream, ExpectedVersion.Any, null, Batch(batchSize));
+			}
+
+			sw.Stop();
+			var sec = sw.Elapsed.TotalSeconds;
+			SweepLog(
+				$"WRITE gRPC batch={batchSize,5}: {totalEvents / sec,12:N0} events/s   {batches / sec,9:N0} appends/s   ({totalEvents:N0} in {sec:N2}s)");
+		}
+	}
+
 	[Fact]
 	public async Task mixed_workload() {
 		// Event payload = 15x a real serialized woftam event.
