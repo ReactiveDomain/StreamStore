@@ -10,8 +10,8 @@ using EventDataRD = ReactiveDomain.EventData;
 namespace PowerModels.Persistence.Tests;
 
 // End-to-end mixed-workload throughput: the full path a client sees — KurrentDB gRPC client -> Kestrel ->
-// Grpc.Streams -> storage -> back. 4 concurrent writers (batches of 5) and 8 concurrent readers run at the
-// same time; events are sized at 8x a serialized woftam event; >= 10k events are pushed through. Metric is
+// Grpc.Streams -> storage -> back. 4 concurrent writers (batches of 10) and 8 concurrent readers run at the
+// same time; events are sized at 15x a serialized woftam event; >= 10k events are pushed through. Metric is
 // events/sec end to end (write, read, and combined). Backend is the shell's StorageTarget.
 // Excluded from normal runs; invoke with --filter "Category=Benchmark".
 [Trait("Category", "Benchmark")]
@@ -19,7 +19,7 @@ namespace PowerModels.Persistence.Tests;
 public sealed class end_to_end_throughput {
 	private const int Writers = 4;
 	private const int Readers = 8;
-	private const int BatchSize = 5;
+	private const int BatchSize = 10;
 	private const int EventsPerWriter = 2_500; // Writers * EventsPerWriter = 10,000 written end-to-end
 	private const int SeedEvents = 1_000; // read-target stream the readers stream back
 
@@ -40,13 +40,13 @@ public sealed class end_to_end_throughput {
 
 	[Fact]
 	public async Task mixed_workload() {
-		// Event payload = 8x a real serialized woftam event.
+		// Event payload = 15x a real serialized woftam event.
 		var serializer = new JsonMessageSerializer();
 		var aggregate = new TestWoftamAggregate(Guid.NewGuid());
 		aggregate.ProduceEvents(1);
 		var woftamEvent = ((IEventSource)aggregate).TakeEvents().Cast<object>().Last();
 		var woftamSize = serializer.Serialize(woftamEvent).Data.Length;
-		var eventSize = 8 * woftamSize;
+		var eventSize = 15 * woftamSize;
 		var payload = new byte[eventSize];
 		Random.Shared.NextBytes(payload);
 
@@ -92,7 +92,7 @@ public sealed class end_to_end_throughput {
 		long written = Writers * EventsPerWriter;
 		var read = Interlocked.Read(ref readEvents);
 		Log($"=== backend: {StorageTarget.Backend} ===");
-		Log($"woftam event = {woftamSize} B; bench event = 8x = {eventSize} B");
+		Log($"woftam event = {woftamSize} B; bench event = 15x = {eventSize} B");
 		Log($"{Writers} writers x{BatchSize}-batch + {Readers} readers concurrent, {s:N2}s");
 		Log($"WRITE end-to-end: {written / s,12:N0} events/s   ({written:N0} events)");
 		Log($"READ  end-to-end: {read / s,12:N0} events/s   ({read:N0} events)");
