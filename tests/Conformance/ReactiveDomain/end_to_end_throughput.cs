@@ -10,7 +10,7 @@ using EventDataRD = ReactiveDomain.EventData;
 namespace PowerModels.Persistence.Tests;
 
 // End-to-end mixed-workload throughput: the full path a client sees — KurrentDB gRPC client -> Kestrel ->
-// Grpc.Streams -> storage -> back. 4 concurrent writers (batches of 50) and 8 concurrent readers run at the
+// Grpc.Streams -> storage -> back. 4 concurrent writers (batches of 65) and 8 concurrent readers run at the
 // same time; events are sized at 15x a serialized woftam event; >= 10k events are pushed through. Metric is
 // events/sec end to end (write, read, and combined). Backend is the shell's StorageTarget.
 // Excluded from normal runs; invoke with --filter "Category=Benchmark".
@@ -19,7 +19,7 @@ namespace PowerModels.Persistence.Tests;
 public sealed class end_to_end_throughput {
 	private const int Writers = 4;
 	private const int Readers = 8;
-	private const int BatchSize = 50;
+	private const int BatchSize = 65;
 	private const int EventsPerWriter = 2_500; // Writers * EventsPerWriter = 10,000 written end-to-end
 	private const int SeedEvents = 1_000; // read-target stream the readers stream back
 
@@ -89,7 +89,9 @@ public sealed class end_to_end_throughput {
 		await Task.WhenAll(readers);
 
 		var s = sw.Elapsed.TotalSeconds;
-		long written = Writers * EventsPerWriter;
+		// Each writer rounds up to a whole number of batches, so report the actual count written.
+		var batchesPerWriter = (EventsPerWriter + BatchSize - 1) / BatchSize;
+		long written = (long)Writers * batchesPerWriter * BatchSize;
 		var read = Interlocked.Read(ref readEvents);
 		Log($"=== backend: {StorageTarget.Backend} ===");
 		Log($"woftam event = {woftamSize} B; bench event = 15x = {eventSize} B");
