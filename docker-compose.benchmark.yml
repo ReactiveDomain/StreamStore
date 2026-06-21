@@ -1,0 +1,47 @@
+# Reproducible throughput-benchmark topology: the StreamStore gRPC host running each backend in a
+# container, accessed over the network (matching a deployed service). Run the tools/Benchmark client on
+# the host against 127.0.0.1:8080 (SQLite) and 127.0.0.1:8081 (Postgres).
+#
+#   docker compose -f docker-compose.benchmark.yml up --build -d
+#   scripts/throughput-benchmark.ps1            # or run tools/Benchmark manually
+#   docker compose -f docker-compose.benchmark.yml down -v
+#
+# Note: use 127.0.0.1, not localhost, from a Windows/Docker Desktop host (localhost -> ::1 can hit a
+# stale WSL port relay after a teardown/recreate and hang the gRPC handshake).
+name: streamstore-benchmark
+
+services:
+  # SQLite-backed host (storage is a file inside the container).
+  sqlite-host:
+    build:
+      context: .
+      dockerfile: host/StreamStore.Host/Dockerfile
+    image: streamstore-host:latest
+    ports:
+      - "8080:8080"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: streamstore
+      POSTGRES_PASSWORD: streamstore
+      POSTGRES_DB: streamstore
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U streamstore -d streamstore"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Postgres-backed host: same image, talks to the postgres service over the compose network.
+  postgres-host:
+    build:
+      context: .
+      dockerfile: host/StreamStore.Host/Dockerfile
+    image: streamstore-host:latest
+    ports:
+      - "8081:8080"
+    environment:
+      STREAMSTORE_PG_CONNECTION: "Host=postgres;Port=5432;Database=streamstore;Username=streamstore;Password=streamstore"
+    depends_on:
+      postgres:
+        condition: service_healthy

@@ -17,7 +17,9 @@ using KurrentDB.Client;
 static int Env(string name, int fallback) =>
 	int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
 
-var target = Environment.GetEnvironmentVariable("TARGET") ?? "esdb://localhost:8080?tls=false";
+// IPv4 (127.0.0.1), not localhost: on Docker Desktop/Windows, localhost resolves to ::1 first and can
+// hit a stale WSL port-relay after a container teardown/recreate, hanging the gRPC handshake.
+var target = Environment.GetEnvironmentVariable("TARGET") ?? "esdb://127.0.0.1:8080?tls=false";
 var batch = Env("BATCH", 65);
 var eventSize = Env("EVENT_SIZE", 1440);
 var writers = Env("WRITERS", 4);
