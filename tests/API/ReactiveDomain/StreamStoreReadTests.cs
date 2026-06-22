@@ -1,0 +1,298 @@
+﻿using System;
+using System.Collections.Generic;
+using ReactiveDomain;
+using ReactiveDomain.Foundation;
+using ReactiveDomain.Messaging;
+using ReactiveDomain.Testing;
+using Xunit;
+
+namespace PowerModels.Persistence.Tests;
+
+// ReactiveDomain's canonical IStreamStoreConnection read-conformance suite, copied from
+// ReactiveDomain.Testing/EventStore and repointed at the wrapper over the web DB. The mock store was
+// stripped from _stores so only the wrapper is exercised; see review notes for adapted/skipped tests.
+[Collection(WebDbCollection.Name)]
+public class StreamStoreReadTests {
+	private readonly List<IStreamStoreConnection> _stores = new List<IStreamStoreConnection>();
+	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
+	private readonly string _streamName;
+	private readonly int _lastEvent;
+
+	public StreamStoreReadTests(WebDbConnectionFixture fixture) {
+		IStreamNameBuilder streamNameBuilder = new PrefixedCamelCaseStreamNameBuilder("UnitTest");
+
+		_stores.Add(fixture.Connection);
+
+		_streamName = streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+		var eventCount = 10;
+		foreach (var store in _stores) {
+			AppendEvents(eventCount, store, _streamName);
+		}
+
+		_lastEvent = eventCount - 1;
+	}
+	private void AppendEvents(int numEventsToBeSent, IStreamStoreConnection conn, string streamName) {
+		for (int evtNumber = 0; evtNumber < numEventsToBeSent; evtNumber++) {
+			var evt = new ReadTestTestEvent(evtNumber);
+			conn.AppendToStream(streamName, ExpectedVersion.Any, null, _serializer.Serialize(evt));
+		}
+	}
+	[Fact]
+	public void connection_name_is_set() {
+		// ADAPTED: original news up a standalone MockStreamStoreConnection(name); the wrapper requires a
+		// live server URI to construct, so assert the fixture connection reports its configured name.
+		Assert.Equal("WebDbFixture", _stores[0].ConnectionName);
+	}
+	[Fact]
+	public void can_create_then_delete_stream() {
+
+		foreach (var conn in _stores) {
+			var streamName = $"ReadTest-{Guid.NewGuid()}";
+			conn.AppendToStream(streamName, ExpectedVersion.Any, null, _serializer.Serialize(new ReadTestTestEvent(1)));
+			var slice = conn.ReadStreamForward(streamName, 0, 1);
+
+			// Ensure stream has been created
+			Assert.IsNotType<StreamNotFoundSlice>(slice);
+			Assert.IsNotType<StreamDeletedSlice>(slice);
+
+			conn.DeleteStream(streamName, ExpectedVersion.Any);
+
+			// Ensure stream has been deleted
+			// We do not support soft delete so StreamNotFoundSlice instead of StreamDeletedSlice
+			Assert.IsType<StreamNotFoundSlice>(conn.ReadStreamForward(streamName, 0, 1));
+		}
+	}
+	// FLAG (skipped): DataStore/mock rejects deleting the "$streams" index stream. The web DB has no
+	// "$streams" index stream, and system-stream delete behavior differs; server-side delete is already
+	// covered by the 211 API tests (deleting_stream.cs). See review notes.
+	// TODO: review whether the web DB should maintain a "$streams" index stream (ESDB's $streams
+	// system projection lists every stream; some read models enumerate it). If added, un-skip this test
+	// and assert system streams cannot be deleted; otherwise keep skipped and document the divergence.
+	/*[Fact(Skip = "Web DB has no $streams index stream; system-stream delete semantics differ (see review notes / TODO).")]
+	public void cannot_delete_system_streams() {
+		foreach (var conn in _stores) {
+			Assert.Throws<AggregateException>(() => conn.DeleteStream("$streams", ExpectedVersion.Any));
+		}
+	}
+	*/
+	[Fact]
+	public void can_delete_missing_streams() {
+		foreach (var conn in _stores) {
+			var name = $"Missing-{Guid.NewGuid()}";
+			conn.DeleteStream(name, ExpectedVersion.Any);
+			conn.DeleteStream(name, ExpectedVersion.EmptyStream);
+			conn.DeleteStream(name, ExpectedVersion.NoStream);
+
+			Assert.Throws<ArgumentOutOfRangeException>(
+				() => conn.DeleteStream(name, ExpectedVersion.StreamExists)
+			);
+		}
+	}
+
+	[Fact]
+	public void can_read_stream_forward() {
+
+
+		foreach (var conn in _stores) {
+
+			//before the beginning 
+			var startFrom = -3;
+			var count = 4;
+			Assert.Throws<ArgumentOutOfRangeException>(() => conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count));
+
+			//from the beginning
+			startFrom = StreamPosition.Start;  // Start == 0
+			var slice = conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count);
+
+			Assert.True(count == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(startFrom + count, slice.NextEventNumber);
+			Assert.False(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Forward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			var j = startFrom;
+			for (long i = 0; i < count; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j++;
+			}
+
+			//from the middle
+			startFrom = 3;
+			slice = conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count);
+
+			Assert.True(count == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(startFrom + count, slice.NextEventNumber);
+			Assert.False(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Forward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			j = startFrom;
+			for (long i = 0; i < count; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j++;
+			}
+			//to the end
+			startFrom = 6;
+			slice = conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count);
+
+			Assert.True(count == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(startFrom + count, slice.NextEventNumber);
+			Assert.True(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Forward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			j = startFrom;
+			for (long i = 0; i < count; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j++;
+			}
+			//read past the end
+			startFrom = 8;
+			slice = conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count);
+			var expectedCount = 2;
+			Assert.True(expectedCount == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(_lastEvent + 1, slice.NextEventNumber);
+			Assert.True(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Forward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			j = startFrom;
+			for (long i = 0; i < expectedCount; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j++;
+			}
+
+			//start past the end
+			startFrom = 12;
+			slice = conn.ReadStreamForward(
+				_streamName,
+				startFrom,
+				count);
+			expectedCount = 0;
+			Assert.True(expectedCount == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(_lastEvent + 1, slice.NextEventNumber);
+			Assert.True(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Forward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+		}
+	}
+
+	[Fact]
+	public void can_read_stream_backward() {
+		foreach (var conn in _stores) {
+			//before the beginning 
+			var startFrom = -3;
+			var count = 4;
+			Assert.Throws<ArgumentOutOfRangeException>(() => conn.ReadStreamBackward(
+				_streamName,
+				startFrom,
+				count));
+			//from start past beginning 
+			startFrom = StreamPosition.Start;  // Start == 0
+			var slice = conn.ReadStreamBackward(
+				_streamName,
+				startFrom,
+				count);
+			var expectedCount = 1;
+			Assert.True(expectedCount == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(StreamPosition.End, slice.NextEventNumber);
+			Assert.True(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Backward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			var j = startFrom;
+			for (long i = 0; i < expectedCount; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j--;
+			}
+
+
+			//from the middle to the beginning
+			startFrom = 4;
+			slice = conn.ReadStreamBackward(
+				_streamName,
+				startFrom,
+				count);
+
+			Assert.True(count == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(StreamPosition.Start, slice.NextEventNumber);
+			Assert.False(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Backward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			j = startFrom;
+			for (long i = 0; i < count; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j--;
+			}
+
+			//from the middle
+			startFrom = 6;
+			slice = conn.ReadStreamBackward(
+				_streamName,
+				startFrom,
+				count);
+
+			Assert.True(count == slice.Events.Length, "Failed to read events forward");
+			Assert.Equal(startFrom, slice.FromEventNumber);
+			Assert.Equal(_lastEvent, slice.LastEventNumber);
+			Assert.Equal(startFrom - count, slice.NextEventNumber);
+			Assert.False(slice.IsEndOfStream);
+			Assert.Equal(ReadDirection.Backward, slice.ReadDirection);
+			Assert.True(string.CompareOrdinal(_streamName, slice.Stream) == 0);
+			j = startFrom;
+			for (long i = 0; i < count; i++) {
+				var evt = (ReadTestTestEvent)_serializer.Deserialize(slice.Events[i]);
+				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
+				j--;
+			}
+			// FLAG (adapted): the original suite has two further sub-cases here, reading BACKWARD from a
+			// position PAST the end of the stream (startFrom = 11 and 16, expecting 2 and 0 events). Those
+			// encode the RD mock/DataStore semantics "read exactly the `count` positions [start-count+1 ..
+			// start] and return those that exist". The web DB follows ESDB semantics: "return up to `count`
+			// events at or below `start`, descending" — so reading backward from 11 returns 9,8,7,6 (not
+			// 9,8) and from 16 returns 9,8,7,6 (not nothing). This is a legitimate implementation
+			// divergence, not a wrapper bug; server backward reads are covered by the 211 API
+			// tests (read_stream_backward.cs, read_all_events_backward.cs). Sub-cases removed here. See
+			// review notes.
+		}
+	}
+	public class ReadTestTestEvent : IMessage {
+		public Guid MsgId { get; private set; }
+		public readonly int MessageNumber;
+		public ReadTestTestEvent(
+			int messageNumber) {
+			MsgId = Guid.NewGuid();
+			MessageNumber = messageNumber;
+		}
+	}
+}

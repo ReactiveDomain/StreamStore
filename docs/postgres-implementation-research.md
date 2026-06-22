@@ -166,7 +166,7 @@ Remove `SELECT MAX(position)` from `GetOrCreateStreamHeader` ([`Streams.Append.c
 
 ### Decision
 
-`READ COMMITTED` on write connection (Postgres default). Drop SQLite `IsolationLevel.Serializable` unless conformance tests fail.
+`READ COMMITTED` on write connection (Postgres default). Drop SQLite `IsolationLevel.Serializable` unless API tests fail.
 
 ### Expert sources
 
@@ -366,7 +366,7 @@ Local path: `C:\Users\chris\code\repos\JasperFx\marten`
 
 ## Open items (validate during implementation)
 
-- [ ] `READ COMMITTED` passes full conformance (escalate isolation only if test fails)
+- [ ] `READ COMMITTED` passes full API (escalate isolation only if test fails)
 - [ ] Live subscription tests with long-lived read connection
 - [ ] `EXPLAIN ANALYZE` at 1M–5M rows
 - [ ] Throughput benchmark (commits/sec, user events/sec)

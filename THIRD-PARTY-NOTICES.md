@@ -1,8 +1,8 @@
 # Third-Party Notices
 
 This project includes source code derived from and adapted from
-**EventStoreDB / KurrentDB** (`release/oss-v24.6`,
-https://github.com/kurrent-io/KurrentDB/tree/release/oss-v24.6).
+**EventStoreDB** (`release/oss-v24.6`,
+https://github.com/eventstore/eventstoreDB/tree/release/oss-v24.6).
 
 Files under `src/Grpc/` (the gRPC `Streams` service implementation and its
 supporting types — e.g. `Streams.*.cs`, `RpcExceptions.cs`, `Constants.cs`) and

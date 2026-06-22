@@ -1,6 +1,6 @@
 # StreamStore
 
-A wire-compatible KurrentDB / EventStoreDB event store: the gRPC `Streams` service over an embeddable
+A wire-compatible ESDB event store: the gRPC `Streams` service over an embeddable
 storage engine, with **two interchangeable backends — SQLite and PostgreSQL** — selected at deploy time.
 Clients talk to it with the standard [`KurrentDB.Client`](https://www.nuget.org/packages/KurrentDB.Client).
 
@@ -30,7 +30,7 @@ advisory lock); reads use a pooled connection path. See
 | `host/StreamStore.Host/` | Minimal runnable gRPC host (Kestrel + h2c) + `Dockerfile` |
 | `tools/Benchmark/` | Standalone gRPC throughput client |
 | `tools/PostgresScaleSeed/` | Postgres scale-seeding tool (for `EXPLAIN` work) |
-| `tests/` | Conformance (gRPC + ReactiveDomain) and Capabilities suites — see [`tests/README.md`](tests/README.md) |
+| `tests/` | API (gRPC + ReactiveDomain) and Application suites — see [`tests/README.md`](tests/README.md) |
 | `docs/` | Design, the Postgres port, and the [throughput benchmark](docs/throughput-benchmark.md) |
 
 ## Run the host
@@ -65,23 +65,23 @@ Connect a client at `esdb://127.0.0.1:8080?tls=false`.
 
 ## Tests
 
-Conformance runs against **both backends** via thin shell projects; Postgres uses Testcontainers (Docker) or
-`STREAMSTORE_PG_CONNECTION`. Tests are tiered (fast / private / dedicated / long). Full details and the CI
+API runs against **both backends** via thin shell projects; Postgres uses Testcontainers (Docker) or
+`STREAMSTORE_PG_CONNECTION`. Tests are tiered (main / private / dedicated / long). Full details and the CI
 matrix: [`tests/README.md`](tests/README.md).
 
 ```bash
-# Fast tier (merge gate), per backend
-dotnet test tests/Conformance/Grpc.Sqlite
-dotnet test tests/Conformance/Grpc.Postgres
-dotnet test tests/Conformance/ReactiveDomain.Sqlite
-dotnet test tests/Conformance/ReactiveDomain.Postgres
-dotnet test tests/Capabilities/Sqlite
-dotnet test tests/Capabilities/Postgres
+# Main tier (merge gate), per backend
+dotnet test tests/API/Grpc.Sqlite
+dotnet test tests/API/Grpc.Postgres
+dotnet test tests/API/ReactiveDomain.Sqlite
+dotnet test tests/API/ReactiveDomain.Postgres
+dotnet test tests/Application/Sqlite
+dotnet test tests/Application/Postgres
 
 # Other tiers
-dotnet test tests/Conformance/Grpc.Sqlite --filter "Category=PrivateServer"
-dotnet test tests/Conformance/Grpc.Sqlite --filter "Category=DedicatedDatabase"
-dotnet test tests/Conformance/Grpc.Sqlite --filter "Category=LongRunning"
+dotnet test tests/API/Grpc.Sqlite --filter "Category=PrivateServer"
+dotnet test tests/API/Grpc.Sqlite --filter "Category=DedicatedDatabase"
+dotnet test tests/API/Grpc.Sqlite --filter "Category=LongRunning"
 ```
 
 ## Throughput benchmark

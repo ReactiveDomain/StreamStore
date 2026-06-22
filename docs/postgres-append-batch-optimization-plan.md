@@ -11,7 +11,7 @@ Reduce Postgres append latency from **O(events × round_trips)** to **O(1) clien
 - In-process `_nextPosition` (no per-append `MAX(position)`)
 - Single-writer advisory lock + capacity-1 write channel
 
-**Success metric:** 100-event append drops from ~200–300 Npgsql round trips to **1** (or **2** including a rare cache-miss prefetch). gRPC Postgres fast tier should move from ~**360 logical events/s** toward **1k–3k+** on Docker (still below Sqlite in-process; gap dominated by TCP + 2–3× row amplification, not chatter).
+**Success metric:** 100-event append drops from ~200–300 Npgsql round trips to **1** (or **2** including a rare cache-miss prefetch). gRPC Postgres main tier should move from ~**360 logical events/s** toward **1k–3k+** on Docker (still below Sqlite in-process; gap dominated by TCP + 2–3× row amplification, not chatter).
 
 ---
 
@@ -46,7 +46,7 @@ update in-memory stream header cache
 
 Idempotency **cold path** (`23505` on `uq_messages_stream_event_id`) may add **1 extra round trip** — acceptable; not hot path.
 
-Delete, tombstone, metadata, soft-delete: **separate** optimize later; append is 95% of conformance load.
+Delete, tombstone, metadata, soft-delete: **separate** optimize later; append is 95% of API load.
 
 ---
 
@@ -179,7 +179,7 @@ Keep **legacy loop** behind feature flag or `UseBatchAppend` storage option unti
 
 **Expected win:** ~1 SELECT × N events removed even before bulk insert (especially `$et-` with repeated type `"-"`).
 
-**Tests:** existing conformance; no behavior change.
+**Tests:** existing API; no behavior change.
 
 ---
 
@@ -200,7 +200,7 @@ Still one `BeginWriteTransaction` / `Commit` from C#; use **Npgsql batch** or si
 
 **Expected win:** 1–3 round trips per batch without proc yet.
 
-**Tests:** Capabilities Postgres + full gRPC conformance.
+**Tests:** Application Postgres + full gRPC API.
 
 ---
 
@@ -215,8 +215,8 @@ Still one `BeginWriteTransaction` / `Commit` from C#; use **Npgsql batch** or si
 
 **Tests:**
 
-- All existing conformance (correctness).
-- Capabilities: extend `postgres_writer_lock_and_counter` for batch position continuity.
+- All existing API (correctness).
+- Application: extend `postgres_writer_lock_and_counter` for batch position continuity.
 - Manual: 100- and 1000-event append timing vs Phase 0 baseline.
 
 ---
@@ -262,7 +262,7 @@ Not required:
 | OCC race (theoretical second writer) | Advisory lock + doc; function checks version first |
 | Idempotency strip path | Retain legacy partial-batch handler until batch-aware retry |
 | Soft-delete metadata append | Handle in proc tail or short follow-up statement same transaction |
-| Function migration drift | Version function name; schema test in Capabilities |
+| Function migration drift | Version function name; schema test in Application |
 | Position gap on failed OCC | Check expected version **before** assigning positions (Marten MT003 pattern) |
 
 ---
@@ -278,4 +278,4 @@ Not required:
 | Cache? | **Yes** — single writer makes this safe and high-value |
 | Marten difference? | We keep 2–3× rows/event; we gain more from cache + single writer than Marten needs |
 
-**Next implementation step:** Phase 0 (header cache) — small diff, immediate SELECT reduction, no SQL migration. Phase 2 (stored proc) is the main payoff for conformance suite Postgres time.
+**Next implementation step:** Phase 0 (header cache) — small diff, immediate SELECT reduction, no SQL migration. Phase 2 (stored proc) is the main payoff for API suite Postgres time.

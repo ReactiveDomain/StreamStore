@@ -4,7 +4,7 @@ _Date: 2026-06-18. Scope: direct functional port of StreamStore SQLite persisten
 
 ## Goal
 
-Add PostgreSQL as a deploy-time storage backend for `Grpc.Streams`, preserving gRPC semantics and ReactiveDomain `IStreamStoreConnection` compatibility via `KurrentDBConnectionWrapper`. Target scale: **millions of events**, **tens of thousands of streams**.
+Add PostgreSQL as a deploy-time storage backend for `Grpc.Streams`, preserving gRPC semantics and ReactiveDomain `IStreamStoreConnection` compatibility via `ESDBConnectionWrapper`. Target scale: **millions of events**, **tens of thousands of streams**.
 
 ## Fixed architecture decisions
 
@@ -161,21 +161,21 @@ After each layer's automated gate is green:
 
 ## Tests
 
-Tests mirror deploy-time storage selection: each `StorageBackend` has a thin shell project; shared sources live under `tests/Conformance/`. See [`tests/README.md`](../tests/README.md).
+Tests mirror deploy-time storage selection: each `StorageBackend` has a thin shell project; shared sources live under `tests/API/`. See [`tests/README.md`](../tests/README.md).
 
-### Conformance (per backend)
+### API (per backend)
 
 | Shell | Shared sources | Count (approx.) |
 |---|---|---|
-| `Conformance.Grpc.Sqlite` / `.Postgres` | `tests/Conformance/Grpc/` | 214 gRPC tests |
-| `Conformance.ReactiveDomain.Sqlite` / `.Postgres` | `tests/Conformance/ReactiveDomain/` | 35 RD tests |
+| `API.Grpc.Sqlite` / `.Postgres` | `tests/API/Grpc/` | 214 gRPC tests |
+| `API.ReactiveDomain.Sqlite` / `.Postgres` | `tests/API/ReactiveDomain/` | 35 RD tests |
 
-### Capabilities (backend-specific)
+### Application (backend-specific)
 
 | Project | Covers |
 |---|---|
-| `Capabilities.Sqlite` | Backup, stop-accepting-writes, WAL probe, gRPC backup integration |
-| `Capabilities.Postgres` | Advisory lock, counter recovery/rollback, DDL smoke, constraint routing |
+| `Application.Sqlite` | Backup, stop-accepting-writes, WAL probe, gRPC backup integration |
+| `Application.Postgres` | Advisory lock, counter recovery/rollback, DDL smoke, constraint routing |
 
 ### CI
 
@@ -188,9 +188,9 @@ Local Postgres: set `STREAMSTORE_PG_CONNECTION` or use Docker + Testcontainers (
 
 ### SQLite-only (not in Postgres shells)
 
-- [`tests/Capabilities/Sqlite/wal_visibility_probe.cs`](../tests/Capabilities/Sqlite/wal_visibility_probe.cs)
-- [`tests/Capabilities/Sqlite/take_backup.cs`](../tests/Capabilities/Sqlite/take_backup.cs)
-- [`tests/Capabilities/Sqlite/`](../tests/Capabilities/Sqlite/) — direct SQLite backup surface
+- [`tests/Application/Sqlite/wal_visibility_probe.cs`](../tests/Application/Sqlite/wal_visibility_probe.cs)
+- [`tests/Application/Sqlite/take_backup.cs`](../tests/Application/Sqlite/take_backup.cs)
+- [`tests/Application/Sqlite/`](../tests/Application/Sqlite/) — direct SQLite backup surface
 
 ## Deferred (v1 out of scope)
 

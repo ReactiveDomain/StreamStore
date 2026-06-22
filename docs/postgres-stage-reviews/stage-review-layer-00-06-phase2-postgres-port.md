@@ -48,7 +48,7 @@ This review covers layers 0–6 delivered together. Reviewer should confirm each
 | Check | Command / artifact | Result | Date |
 |---|---|---|---|
 | SQLite gRPC suite | `dotnet test tests/GrpcApiTests --filter "Backend!=SqliteOnly"` | **219 passed** | 2026-06-19 |
-| SQLite RD conformance | `dotnet test tests/StreamStoreConnection.Tests` | **35 passed** | 2026-06-19 |
+| SQLite RD API | `dotnet test tests/StreamStoreConnection.Tests` | **35 passed** | 2026-06-19 |
 | SQLite backup | `dotnet test tests/BackupTests` | **7 passed** | 2026-06-19 |
 | Postgres integration | `dotnet test tests/PostgresTests` (Docker / Testcontainers) | **8 passed** | 2026-06-19 |
 | Build | `dotnet build` | **Succeeded** | 2026-06-19 |

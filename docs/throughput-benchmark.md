@@ -17,8 +17,8 @@ Three topologies, because they give different answers:
 
 | Topology | What it is | Harness |
 |---|---|---|
-| **Storage-layer** | In-process `Grpc.Streams`, no gRPC/network. Isolates the engine. | `tests/Conformance/Grpc/throughput_benchmark.cs` |
-| **E2E in-process** | Real gRPC, but the store is co-located with the client (loopback). The "embedded" deployment. | `tests/Conformance/ReactiveDomain/end_to_end_throughput.cs` |
+| **Storage-layer** | In-process `Grpc.Streams`, no gRPC/network. Isolates the engine. | `tests/API/Grpc/throughput_benchmark.cs` |
+| **E2E in-process** | Real gRPC, but the store is co-located with the client (loopback). The "embedded" deployment. | `tests/API/ReactiveDomain/end_to_end_throughput.cs` |
 | **Containerized** | Host + storage run as **network services** in containers; client connects over the network. The Azure deployment. | `host/StreamStore.Host` + `tools/Benchmark` + `docker-compose.benchmark.yml` |
 
 All three are `[Category=Benchmark]` / excluded from CI; run them explicitly (below).
@@ -65,7 +65,7 @@ pwsh scripts/throughput-benchmark.ps1 -Batches 10,65,1000      # warmed-up sweep
 docker compose -f docker-compose.benchmark.yml down -v
 ```
 
-`scripts/throughput-benchmark.ps1` runs `tools/Benchmark` (a KurrentDB gRPC client) against both hosts. Tune
+`scripts/throughput-benchmark.ps1` runs `tools/Benchmark` (an ESDB gRPC client) against both hosts. Tune
 with `-Writers`, `-Readers`, `-PerWriter`, `-Seed`, `-EventSize`, `-Batches`, or the corresponding env vars
 on `tools/Benchmark` directly (`TARGET`, `BATCH`, `EVENT_SIZE`, …).
 
@@ -76,10 +76,10 @@ on `tools/Benchmark` directly (`TARGET`, `BATCH`, `EVENT_SIZE`, …).
 ### In-process (storage-layer and loopback e2e)
 
 ```bash
-dotnet test tests/Conformance/Grpc.Sqlite       --filter "Category=Benchmark"   # storage-layer, SQLite
-dotnet test tests/Conformance/Grpc.Postgres     --filter "Category=Benchmark"   # storage-layer, Postgres
-dotnet test tests/Conformance/ReactiveDomain.Sqlite   --filter "Category=Benchmark"   # e2e loopback
-dotnet test tests/Conformance/ReactiveDomain.Postgres --filter "Category=Benchmark"
+dotnet test tests/API/Grpc.Sqlite       --filter "Category=Benchmark"   # storage-layer, SQLite
+dotnet test tests/API/Grpc.Postgres     --filter "Category=Benchmark"   # storage-layer, Postgres
+dotnet test tests/API/ReactiveDomain.Sqlite   --filter "Category=Benchmark"   # e2e loopback
+dotnet test tests/API/ReactiveDomain.Postgres --filter "Category=Benchmark"
 ```
 
 The in-process backend follows the shell (`.Sqlite` vs `.Postgres`); the containerized backend follows the

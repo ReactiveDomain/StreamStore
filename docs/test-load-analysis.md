@@ -1,17 +1,17 @@
 # Test suite effective load analysis
 
 **Date:** 2026-06-19  
-**Method:** Code inspection of conformance sources + storage append path; runtimes from recorded `dotnet test` on Windows (.NET 10, Postgres via Testcontainers/Docker Desktop). **No new instrumentation or test runs.**
+**Method:** Code inspection of API sources + storage append path; runtimes from recorded `dotnet test` on Windows (.NET 10, Postgres via Testcontainers/Docker Desktop). **No new instrumentation or test runs.**
 
-**Scope:** Default fast tiers only — `Conformance.Grpc.{Sqlite|Postgres}` (205 tests) and `Conformance.ReactiveDomain.{Sqlite|Postgres}` (33 tests).
+**Scope:** Default main tiers only — `API.Grpc.{Sqlite|Postgres}` (205 tests) and `API.ReactiveDomain.{Sqlite|Postgres}` (33 tests).
 
 ---
 
 ## Step 1 — Event shape and storage write amplification
 
-### Client event payload (gRPC conformance default)
+### Client event payload (gRPC API default)
 
-From `KurrentDBClientFixture.CreateTestEvent` (`EventStoreClientFixtureBase.cs`):
+From `ESDBClientFixture.CreateTestEvent` (`EventStoreClientFixtureBase.cs`):
 
 | Field | Typical value | Size |
 | --- | --- | ---: |
@@ -49,18 +49,18 @@ Estimated stored row size (small test event): **~150–250 B** per `messages` ro
 
 | Project | Parallelism | Shared store | Effect on load |
 | --- | --- | --- | --- |
-| **gRPC fast** | xUnit default (≈ CPU core count) | One host + one DB per process | **High concurrent** append/read/subscribe; Postgres advisory writer lock serializes commits |
-| **RD fast** | `[Collection(WebDbCollection)]` **`DisableParallelization = true`** | Same shared gRPC host | **Strictly serial**; DB grows monotonically across 33 tests |
+| **gRPC main** | xUnit default (≈ CPU core count) | One host + one DB per process | **High concurrent** append/read/subscribe; Postgres advisory writer lock serializes commits |
+| **RD main** | `[Collection(WebDbCollection)]` **`DisableParallelization = true`** | Same shared gRPC host | **Strictly serial**; DB grows monotonically across 33 tests |
 
-Excluded from fast tier (not counted here): `PrivateServer`, `DedicatedDatabase`, `LongRunning`, `Network` trait still runs in gRPC fast for `append_to_stream`/`reconnection` cs — reconnection is PrivateServer only.
+Excluded from main tier (not counted here): `PrivateServer`, `DedicatedDatabase`, `LongRunning`, `Network` trait still runs in gRPC main for `append_to_stream`/`reconnection` cs — reconnection is PrivateServer only.
 
-In-process tests on fast tier (separate SQLite, not shared host): `idempotency_cold_path` (6), `subscription_drains_before_sleep` (1) — negligible vs 205 gRPC host tests.
+In-process tests on main tier (separate SQLite, not shared host): `idempotency_cold_path` (6), `subscription_drains_before_sleep` (1) — negligible vs 205 gRPC host tests.
 
 ---
 
 ## Step 3 — Per-test inventory (exact counts from code)
 
-### gRPC fast — heaviest tests (client logical events written)
+### gRPC main — heaviest tests (client logical events written)
 
 | Test | Writes (logical) | Reads (logical rows requested) | Notes |
 | --- | ---: | ---: | --- |
@@ -82,7 +82,7 @@ In-process tests on fast tier (separate SQLite, not shared host): `idempotency_c
 
 **Typical micro test** (~120 cases): **1–3** writes, **1–5** reads (append + read stream).
 
-### gRPC fast — aggregate estimate (client logical events)
+### gRPC main — aggregate estimate (client logical events)
 
 | Category | Tests (approx) | Writes | Reads |
 | --- | ---: | ---: | ---: |
@@ -96,7 +96,7 @@ With **2.0×** storage amplification (most `GetStreamName()` streams): **~10,600
 
 `$all` reads return **all message rows** in DB (including link rows and parallel test pollution), so effective read volume on shared host is **higher than test-local writes** — by end of suite shared DB may hold **~12k–20k rows**, and `$all`/subscribe tests scan/deliver a fraction of that.
 
-### ReactiveDomain fast — per-test (exact)
+### ReactiveDomain main — per-test (exact)
 
 | Test | Writes | Reads (events loaded) |
 | --- | ---: | ---: |
@@ -123,7 +123,7 @@ With **2.0×** storage amplification (most `GetStreamName()` streams): **~10,600
 | `can_read_stream_forward/backward` | 1 | ~30 slice reads |
 | **WrongExpectedVersionTests** (2) | 4 | 0 |
 
-**RD fast totals:** **~8,200 logical writes**, **~12,000–15,000 logical reads** (dominated by `CanGetLatestVersionById` + `can_read_count_events`).
+**RD main totals:** **~8,200 logical writes**, **~12,000–15,000 logical reads** (dominated by `CanGetLatestVersionById` + `can_read_count_events`).
 
 RD aggregate streams use hyphenated GUID-based names → **~3.0×** storage row amplification → **~24,600 message rows** equivalent.
 
@@ -133,10 +133,10 @@ RD aggregate streams use hyphenated GUID-based names → **~3.0×** storage row 
 
 | Project | Tests | xUnit time | Wall clock | Avg / test (xUnit) |
 | --- | ---: | ---: | ---: | ---: |
-| Grpc.Sqlite fast | 205 | **1.6 s** | 3.3 s | **7.8 ms** |
-| Grpc.Postgres fast | 205 | **14.6 s** | 16.1 s | **71 ms** |
-| ReactiveDomain.Sqlite fast | 33 | **6.4 s** | 9.7 s | **194 ms** |
-| ReactiveDomain.Postgres fast | 33 | **25.0 s** | 27.8 s | **758 ms** |
+| Grpc.Sqlite main | 205 | **1.6 s** | 3.3 s | **7.8 ms** |
+| Grpc.Postgres main | 205 | **14.6 s** | 16.1 s | **71 ms** |
+| ReactiveDomain.Sqlite main | 33 | **6.4 s** | 9.7 s | **194 ms** |
+| ReactiveDomain.Postgres main | 33 | **25.0 s** | 27.8 s | **758 ms** |
 
 **Backend ratios (xUnit):** Postgres / Sqlite = **9.1×** (gRPC), **3.9×** (RD).
 
@@ -158,7 +158,7 @@ RD aggregate streams use hyphenated GUID-based names → **~3.0×** storage row 
 
 Using **Step 3 estimates** and **Step 4 xUnit times** (execution only):
 
-### gRPC fast tier
+### gRPC main tier
 
 | Metric | Sqlite | Postgres |
 | --- | ---: | ---: |
@@ -168,7 +168,7 @@ Using **Step 3 estimates** and **Step 4 xUnit times** (execution only):
 | Data written (est. 400 B/logical) | **~1.3 MB/s** | **~0.14 MB/s** |
 | Effective gRPC+DB **transactions** (append batches ≈ 2,500) | **~1,600/s** | **~170/s** |
 
-### RD fast tier (serial)
+### RD main tier (serial)
 
 | Metric | Sqlite | Postgres |
 | --- | ---: | ---: |
@@ -176,7 +176,7 @@ Using **Step 3 estimates** and **Step 4 xUnit times** (execution only):
 | Storage rows / s (3×) | **3,800/s** | **980/s** |
 | Logical read rows / s | 13,000 / 6.4 ≈ **2,000/s** | 13,000 / 25 ≈ **520/s** |
 
-### Combined fast conformance (gRPC + RD)
+### Combined main API (gRPC + RD)
 
 | Metric | Sqlite | Postgres |
 | --- | ---: | ---: |
@@ -198,9 +198,9 @@ Reference ranges for **small row INSERT + COMMIT** workloads (OLTP-style, indexe
 | **App with 2–3 inserts + selects per unit** | **200–800 logical units/s** | Matches StreamStore append loop |
 | **Parallel clients + single writer lock** | Contention-limited | See below |
 
-**Observed Postgres gRPC fast:** **~360 logical events/s** (parallel tests) → **~730 storage rows/s**.
+**Observed Postgres gRPC main:** **~360 logical events/s** (parallel tests) → **~730 storage rows/s**.
 
-**Observed Postgres RD fast:** **~328 logical events/s** (serial) → **~980 storage rows/s**.
+**Observed Postgres RD main:** **~328 logical events/s** (serial) → **~980 storage rows/s**.
 
 ### Interpretation
 
@@ -217,9 +217,9 @@ Reference ranges for **small row INSERT + COMMIT** workloads (OLTP-style, indexe
 
 ### Effective load these suites represent
 
-The fast conformance tiers are **moderate OLTP load**, not stress tests:
+The main API tiers are **moderate OLTP load**, not stress tests:
 
-- **~13.5k logical events** written per full fast run (both backends)
+- **~13.5k logical events** written per full main run (both backends)
 - **~20k–28k storage rows** after index amplification
 - **~20k+ logical reads**
 - **~2.5k append transactions**
@@ -232,7 +232,7 @@ They are absolutely **defacto load tests** for a shared store under CI-like cond
 
 | Factor | Share of gap (estimate) | Evidence |
 | --- | ---: | --- |
-| Sqlite in-process vs Postgres over TCP/Docker | **30–40%** | Capabilities Postgres 4× slower on isolated DB too |
+| Sqlite in-process vs Postgres over TCP/Docker | **30–40%** | Application Postgres 4× slower on isolated DB too |
 | **Per-event index writes** (`$et`/`$ce` links, 2–3 rows/event) | **25–35%** | Append loop issues 2–3 `ExecuteNonQuery` per event |
 | **Parallel tests vs single writer lock** (Postgres advisory lock) | **20–30%** | gRPC parallel ≈ RD serial throughput on Postgres |
 | Header **SELECT per event per stream** | **10–15%** | `GetOrCreateStreamHeader` in hot loop |
@@ -248,7 +248,7 @@ They are absolutely **defacto load tests** for a shared store under CI-like cond
 
 ### What not to do
 
-- Do **not** treat full conformance timing as a perf regression gate — load is heterogeneous and shared-DB polluted.
+- Do **not** treat full API timing as a perf regression gate — load is heterogeneous and shared-DB polluted.
 - Do **not** infer from Sqlite speed; in-process WAL is not comparable to Postgres deployment.
 
 ---

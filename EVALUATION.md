@@ -1,11 +1,11 @@
 # StreamStore — Evaluation & Remediation Plan
 
-_Date: 2026-06-16. Scope: wire-protocol implementation of a modified KurrentDB .NET client (SQLite-backed gRPC event store). Build: green. Tests: **211 passed, 0 skipped, ~63s** (was 208; +3 added with the fixes below)._
+_Date: 2026-06-16. Scope: wire-protocol implementation of a modified ESDB .NET client (SQLite-backed gRPC event store). Build: green. Tests: **211 passed, 0 skipped, ~63s** (was 208; +3 added with the fixes below)._
 
 ## Summary
 
 The implementation is solid and the green suite is real (genuine gRPC over Kestrel + SQLite). The core
-ESDB/KurrentDB semantics — expected-version, soft/hard delete, `$tb`/`$maxCount` visibility, metastreams,
+ESDB semantics — expected-version, soft/hard delete, `$tb`/`$maxCount` visibility, metastreams,
 link resolution, filtered `$all` checkpoints, live subscription delivery — are implemented thoughtfully and
 well-commented. The original risks were a few concrete defects in less-trafficked paths (backup, index-link id
 generation, an error field), some test-coverage holes, and identity/packaging loose ends from the extraction.
@@ -65,7 +65,7 @@ tests adapted to filter them out via `AsResolvedTestEvents()`).
   still prevents duplicates. Acceptable trade-off, clearly stated.
 - **`$all` includes `$et-`/`$ce-` link events** ("projections always on"). This is a deliberate fork from a
   clean `$all`; the ported read tests were adapted to filter test events rather than asserting raw `$all`
-  contents. Fine given the project goal, but it means those tests no longer match upstream KurrentDB behavior.
+  contents. Fine given the project goal, but it means those tests no longer match upstream ESDB behavior.
 - **Subscriptions open a fresh read connection per catch-up pass** to dodge SQLite WAL snapshot pinning
   (documented in `docs/subscription-live-delivery.md`). Good.
 

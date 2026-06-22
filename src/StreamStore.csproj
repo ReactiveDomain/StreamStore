@@ -53,8 +53,8 @@
 	<ItemGroup>
 		<InternalsVisibleTo Include="GrpcApiTests" />
 		<InternalsVisibleTo Include="PostgresTests" />
-		<InternalsVisibleTo Include="Conformance.Grpc.Sqlite" />
-		<InternalsVisibleTo Include="Conformance.Grpc.Postgres" />
+		<InternalsVisibleTo Include="API.Grpc.Sqlite" />
+		<InternalsVisibleTo Include="API.Grpc.Postgres" />
 	</ItemGroup>
 
 </Project>

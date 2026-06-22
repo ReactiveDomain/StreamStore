@@ -1,0 +1,140 @@
+using KurrentDB.Client;
+
+namespace PowerModels.Persistence;
+
+public class subscribe_to_all_with_position : IAsyncLifetime {
+	private readonly Fixture _fixture;
+
+	public subscribe_to_all_with_position(ITestOutputHelper outputHelper) {
+		_fixture = new Fixture();
+	}
+
+	[Fact]
+	public async Task calls_subscription_dropped_when_disposed() {
+		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
+
+		using var subscription = await _fixture.Client
+			.SubscribeToAllAsync(FromAll.After(tail), EventAppeared, false, SubscriptionDropped)
+			.WithTimeout();
+
+		if (dropped.Task.IsCompleted) {
+			Assert.False(dropped.Task.IsCompleted, (await dropped.Task).ToString());
+		}
+
+		subscription.Dispose();
+
+		var (reason, ex) = await dropped.Task.WithTimeout();
+
+		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
+		Assert.Null(ex);
+
+		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) => Task.CompletedTask;
+
+		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
+			dropped.SetResult((reason, ex));
+	}
+
+	[Fact]
+	public async Task calls_subscription_dropped_when_error_processing_event() {
+		var stream = _fixture.GetStreamName();
+		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
+		var expectedException = new Exception("Error");
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
+
+		using var subscription = await _fixture.Client
+			.SubscribeToAllAsync(FromAll.After(tail), EventAppeared, false, SubscriptionDropped)
+			.WithTimeout();
+
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+
+		var (reason, ex) = await dropped.Task.WithTimeout();
+
+		Assert.Equal(SubscriptionDroppedReason.SubscriberError, reason);
+		Assert.Same(expectedException, ex);
+
+		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) =>
+			Task.FromException(expectedException);
+
+		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
+			dropped.SetResult((reason, ex));
+	}
+
+	[Fact]
+	public async Task reads_all_existing_events_after_position_and_keep_listening_to_new_ones() {
+		var events = _fixture.CreateTestEvents(20).ToArray();
+		var expectedIds = AllTestResults.ExpectedEventIds(events);
+
+		var appeared = new TaskCompletionSource<bool>();
+		var dropped = new TaskCompletionSource<(SubscriptionDroppedReason, Exception?)>();
+
+		var beforeEvents = events.Take(10);
+		var afterEvents = events.Skip(10);
+
+		using var enumerator = events.AsEnumerable().GetEnumerator();
+
+		enumerator.MoveNext();
+
+		var tail = await AllReadTestSetup.GlobalTailPosition(_fixture.Client);
+
+		foreach (var @event in beforeEvents) {
+			await _fixture.Client.AppendToStreamAsync($"stream-{@event.EventId:n}", StreamState.NoStream,
+				[@event]);
+		}
+
+		using var subscription = await _fixture.Client.SubscribeToAllAsync(FromAll.After(tail),
+				EventAppeared, false, SubscriptionDropped)
+			.WithTimeout();
+
+		foreach (var @event in afterEvents) {
+			await _fixture.Client.AppendToStreamAsync($"stream-{@event.EventId:n}", StreamState.NoStream,
+				[@event]);
+		}
+
+		await appeared.Task.WithTimeout();
+
+		Assert.False(dropped.Task.IsCompleted);
+
+		subscription.Dispose();
+
+		var (reason, ex) = await dropped.Task.WithTimeout();
+
+		Assert.Equal(SubscriptionDroppedReason.Disposed, reason);
+		Assert.Null(ex);
+
+		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
+			if (!SystemStreams.IsSystemStream(e.OriginalStreamId)) {
+				if (!AllTestResults.IsExpectedEventId(e.OriginalEvent.EventId, expectedIds)) {
+					return Task.CompletedTask;
+				}
+
+				try {
+					Assert.Equal(enumerator.Current.EventId, e.OriginalEvent.EventId);
+					if (!enumerator.MoveNext()) {
+						appeared.TrySetResult(true);
+					}
+				} catch (Exception ex) {
+					appeared.TrySetException(ex);
+					throw;
+				}
+			}
+
+			return Task.CompletedTask;
+		}
+
+		void SubscriptionDropped(StreamSubscription s, SubscriptionDroppedReason reason, Exception? ex) =>
+			dropped.SetResult((reason, ex));
+	}
+
+	public class Fixture : ESDBClientFixture {
+		protected override Task Given() =>
+			AllStreamTestSetup.EnsureMetadataAsync(
+				Client,
+				new StreamMetadata(acl: new StreamAcl(SystemRoles.All)));
+
+		protected override Task When() => Task.CompletedTask;
+	}
+
+	public Task InitializeAsync() => _fixture.InitializeAsync();
+	public Task DisposeAsync() => _fixture.DisposeAsync();
+}

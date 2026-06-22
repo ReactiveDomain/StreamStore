@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
+using KurrentDB.Client;
+using PowerModels.Persistence.Grpc;
+using PowerModels.Persistence.Testing;
+
+namespace PowerModels.Persistence;
+
+public abstract class ESDBClientFixture : IAsyncLifetime {
+	public const string TestEventType = "-";
+	public const int DefaultMaxAppendSize = SharedGrpcHostDefaults.MaxAppendSize;
+	public const int DefaultMaxEventSize = SharedGrpcHostDefaults.MaxEventSize;
+
+	private readonly IList<IDisposable> _disposables;
+	private GrpcTestServer? _ownedTestServer;
+	private int _port;
+	private string? _isolatedDatabaseFile;
+	private string? _postgresAdminConnectionString;
+	private string? _postgresDatabaseName;
+
+	public GrpcTestServer TestServer => _ownedTestServer ?? SharedTestServer;
+
+	private GrpcTestServer SharedTestServer =>
+		StorageTarget.Backend == StorageBackend.Postgres
+			? PostgresSharedGrpcHost.Instance.Server
+			: SqliteSharedGrpcHost.Instance.Server;
+
+	protected KurrentDBClientSettings Settings { get; private set; } = null!;
+	public KurrentDBClient Client { get; private set; } = null!;
+
+	protected virtual int MaxAppendSize => DefaultMaxAppendSize;
+	protected virtual int MaxEventSize => DefaultMaxEventSize;
+	internal Grpc.Streams Streams => TestServer.Streams;
+	protected virtual int MaxDiscoverAttempts => 20;
+
+	// Stop/start and custom server limits need a private host on an isolated store.
+	protected virtual bool RequiresPrivateTestServer => false;
+
+	// Empty-database edge cases need an isolated store with no shared test data.
+	protected virtual bool RequiresDedicatedDatabase => false;
+
+	protected string? PostgresConnectionString { get; set; }
+
+	private bool UseSharedHost => !UseIsolatedHost;
+
+	private bool UseIsolatedHost =>
+		RequiresPrivateTestServer ||
+		RequiresDedicatedDatabase ||
+		MaxAppendSize != DefaultMaxAppendSize ||
+		MaxEventSize != DefaultMaxEventSize;
+
+	protected virtual StorageOptions CreateStorageOptions() =>
+		StorageTarget.Backend == StorageBackend.Postgres
+			? StorageOptions.ForPostgres(PostgresConnectionString!)
+			: StorageOptions.ForSqlite(new FileInfo(_isolatedDatabaseFile!));
+
+	protected ESDBClientFixture() {
+		_disposables = new List<IDisposable>();
+	}
+
+	private WebApplication BuildServer() =>
+		GrpcTestServer.Build(CreateStorageOptions(), MaxAppendSize, MaxEventSize, _port);
+
+	protected abstract Task Given();
+	protected abstract Task When();
+
+	public IEnumerable<EventData> CreateTestEvents(int count = 1, string? type = null, int metadataSize = 1)
+		=> Enumerable.Range(0, count).Select(index => CreateTestEvent(index, type ?? TestEventType, metadataSize));
+
+	protected static EventData CreateTestEvent(int index) => CreateTestEvent(index, TestEventType, 1);
+
+	protected static EventData CreateTestEvent(int index, string type, int metadataSize)
+		=> new(
+			eventId: Uuid.NewUuid(),
+			type: type,
+			data: Encoding.UTF8.GetBytes($@"{{""x"":{index}}}"),
+			metadata: Encoding.UTF8.GetBytes("\"" + new string('$', metadataSize) + "\""));
+
+	public virtual async Task InitializeAsync() {
+		if (UseSharedHost) {
+			if (StorageTarget.Backend == StorageBackend.Postgres) {
+				var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
+				PostgresConnectionString = shared.ConnectionString;
+				_port = shared.Port;
+			} else {
+				var shared = await SqliteSharedGrpcHost.EnsureStartedAsync();
+				_port = shared.Port;
+			}
+		} else {
+			if (StorageTarget.Backend == StorageBackend.Postgres) {
+				_postgresAdminConnectionString = PostgresAdminConnection.Require();
+				var (connectionString, databaseName) =
+					await PostgresTestDatabase.CreateUniqueAsync(_postgresAdminConnectionString);
+				PostgresConnectionString = connectionString;
+				_postgresDatabaseName = databaseName;
+			} else {
+				_isolatedDatabaseFile = Path.GetTempFileName();
+			}
+
+			_ownedTestServer = new GrpcTestServer(BuildServer);
+			await _ownedTestServer.StartAsync().WithTimeout(TimeSpan.FromMinutes(5));
+			_port = _ownedTestServer.BoundPort;
+		}
+
+		Settings = CreateSettings();
+		Client = new KurrentDBClient(Settings);
+		await Given().WithTimeout(TimeSpan.FromMinutes(5));
+		await When().WithTimeout(TimeSpan.FromMinutes(5));
+	}
+
+	private KurrentDBClientSettings CreateSettings() {
+		var settings = KurrentDBClientSettings.Create($"esdb://localhost:{_port}/?tlsVerifyCert=false");
+
+		settings.DefaultDeadline = Debugger.IsAttached
+			? null
+			: TimeSpan.FromSeconds(30);
+
+		settings.ConnectivitySettings.MaxDiscoverAttempts = MaxDiscoverAttempts;
+		settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromSeconds(1);
+
+		ConfigureSettings(settings);
+
+		return settings;
+	}
+
+	protected virtual void ConfigureSettings(KurrentDBClientSettings settings) {
+	}
+
+	public virtual async Task DisposeAsync() {
+		foreach (var disposable in _disposables) {
+			disposable.Dispose();
+		}
+
+		await Client.DisposeAsync();
+
+		if (_ownedTestServer is not null) {
+			await _ownedTestServer.DisposeAsync();
+		}
+
+		if (_postgresAdminConnectionString is { } admin && _postgresDatabaseName is { } databaseName) {
+			await PostgresTestDatabase.DropAsync(admin, databaseName);
+		}
+
+		if (_isolatedDatabaseFile is { } databaseFile) {
+			for (var i = 0; i < 5; i++) {
+				try {
+					if (File.Exists(databaseFile)) {
+						File.Delete(databaseFile);
+					}
+
+					break;
+				} catch (IOException) {
+					await Task.Delay(100);
+				}
+			}
+		}
+	}
+
+	public string GetStreamName([CallerMemberName] string? testMethod = null) {
+		var type = GetType();
+
+		return $"{type.DeclaringType?.Name}.{testMethod ?? "unknown"}";
+	}
+}
+

@@ -14,7 +14,7 @@ on:
 
 jobs:
 
-  sqlite-fast:
+  sqlite-main:
 
     runs-on: ubuntu-latest
 
@@ -28,15 +28,15 @@ jobs:
 
           dotnet-version: "10.0.x"
 
-      - name: Sqlite fast tiers (shared host + DB)
+      - name: Sqlite main tiers (shared host + DB)
 
         run: |
 
-          dotnet test tests/Conformance/Grpc.Sqlite --verbosity normal
+          dotnet test tests/API/Grpc.Sqlite --verbosity normal
 
-          dotnet test tests/Conformance/ReactiveDomain.Sqlite --verbosity normal
+          dotnet test tests/API/ReactiveDomain.Sqlite --verbosity normal
 
-          dotnet test tests/Capabilities/Sqlite --verbosity normal
+          dotnet test tests/Application/Sqlite --verbosity normal
 
 
 
@@ -56,7 +56,7 @@ jobs:
 
       - name: Sqlite private-server tier
 
-        run: dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
 
 
 
@@ -76,7 +76,7 @@ jobs:
 
       - name: Sqlite dedicated-database tier
 
-        run: dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
+        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
 
 
 
@@ -98,11 +98,11 @@ jobs:
 
       - name: Sqlite long-running tier (shared host)
 
-        run: dotnet test tests/Conformance/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
 
 
-  postgres-fast:
+  postgres-main:
 
     runs-on: ubuntu-latest
 
@@ -148,15 +148,15 @@ jobs:
 
           dotnet-version: "10.0.x"
 
-      - name: Postgres fast tiers (shared host + DB)
+      - name: Postgres main tiers (shared host + DB)
 
         run: |
 
-          dotnet test tests/Conformance/Grpc.Postgres --verbosity normal
+          dotnet test tests/API/Grpc.Postgres --verbosity normal
 
-          dotnet test tests/Conformance/ReactiveDomain.Postgres --verbosity normal
+          dotnet test tests/API/ReactiveDomain.Postgres --verbosity normal
 
-          dotnet test tests/Capabilities/Postgres --verbosity normal
+          dotnet test tests/Application/Postgres --verbosity normal
 
 
 
@@ -208,7 +208,7 @@ jobs:
 
       - name: Postgres private-server tier
 
-        run: dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+        run: dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
 
 
 
@@ -260,7 +260,7 @@ jobs:
 
       - name: Postgres dedicated-database tier
 
-        run: dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
+        run: dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
 
 
 
@@ -314,7 +314,7 @@ jobs:
 
       - name: Postgres long-running tier (shared host; known gaps tracked)
 
-        run: dotnet test tests/Conformance/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+        run: dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
 
 
