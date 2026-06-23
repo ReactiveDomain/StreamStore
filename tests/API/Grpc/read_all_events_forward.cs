@@ -78,13 +78,24 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	private async Task<List<ResolvedEvent>> ReadAllInSlices(int sliceSize) {
 		var all = new List<ResolvedEvent>();
-		var position = _fixture.FirstGlobalPosition;
 		var expectedIds = AllTestResults.ExpectedEventIds(_fixture.Events);
 
+		// Page through $all by continuing from each slice's last *actual* event position rather than
+		// synthesizing the next position arithmetically. On real KurrentDB an $all position is a
+		// transaction-log byte offset, not a sequential index, so position+1 lands mid-record and the
+		// log reader misframes ("Something is seriously wrong in chunk"). Reading inclusively from a real
+		// event position and dropping the duplicate boundary event is correct for every backend.
+		var cursor = _fixture.FirstGlobalPosition;
+		var startInclusive = true;
 		while (all.Count(e => AllTestResults.IsExpectedAllEvent(e, expectedIds)) < _fixture.Events.Length) {
-			var slice = await _fixture.Client
-				.ReadAllAsync(Direction.Forwards, position, maxCount: sliceSize)
+			var boundary = cursor;
+			var page = await _fixture.Client
+				.ReadAllAsync(Direction.Forwards, boundary, maxCount: startInclusive ? sliceSize : sliceSize + 1)
 				.ToArrayAsync();
+
+			var slice = (startInclusive ? page : page.Where(e => e.OriginalPosition!.Value != boundary))
+				.Take(sliceSize)
+				.ToArray();
 
 			if (slice.Length == 0) {
 				break;
@@ -97,7 +108,8 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 				break;
 			}
 
-			position = AllReadTestSetup.After(last);
+			cursor = last;
+			startInclusive = false;
 		}
 
 		return all;

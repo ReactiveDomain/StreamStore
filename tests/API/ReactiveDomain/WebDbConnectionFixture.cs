@@ -11,14 +11,20 @@ namespace PowerModels.Persistence.Tests;
 // Hosts the database gRPC Streams service in-process and exposes an ESDBConnectionWrapper
 // pointed at it as `Connection`. The API suite uses the shared gRPC host + database per backend.
 public sealed class WebDbConnectionFixture : IAsyncLifetime {
-	private ESDBConnectionWrapper _connection = null!;
+	private IStreamStoreConnection _connection = null!;
 
 	public IStreamStoreConnection Connection => _connection;
 
 	public UserCredentials AdminCredentials { get; } = new("admin", "changeit");
 
 	public async Task InitializeAsync() {
-		if (StorageTarget.UseExternalKurrentDb) {
+		if (StorageTarget.UseLocalDataStore) {
+			// The LocalDataStore (PowerModels.Persistence.DataStore) implements IStreamStoreConnection
+			// directly and in-process, so there is no gRPC host or web DB to point at — exercise it raw.
+			var dataStore = new DataStore("WebDbFixture");
+			dataStore.Connect();
+			_connection = dataStore;
+		} else if (StorageTarget.UseExternalKurrentDb) {
 			var connectionString = KurrentDbConnection.Require();
 			_connection = new ESDBConnectionWrapper(
 				"WebDbFixture",

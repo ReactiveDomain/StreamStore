@@ -1,4 +1,5 @@
 using KurrentDB.Client;
+using PowerModels.Persistence.Testing;
 
 namespace PowerModels.Persistence;
 
@@ -248,7 +249,12 @@ public class append_to_stream : IClassFixture<append_to_stream.Fixture> {
 
 		var wrongExpectedVersionResult = Assert.IsType<WrongExpectedVersionResult>(writeResult);
 
-		Assert.Equal(StreamState.NoStream, wrongExpectedVersionResult.NextExpectedStreamState);
+		// NextExpectedStreamState for a StreamExists expectation is a client-side artifact of the append
+		// protocol, not the server's encoding: StreamStore speaks the streaming Append RPC, whose client
+		// decoder maps any non-revision expected state to NoStream; KurrentDB advertises BatchAppend, whose
+		// client decoder defaults to Any. Both are the correct decoded value for their protocol.
+		var expected = StorageTarget.UseExternalKurrentDb ? StreamState.Any : StreamState.NoStream;
+		Assert.Equal(expected, wrongExpectedVersionResult.NextExpectedStreamState);
 	}
 
 	[Fact]

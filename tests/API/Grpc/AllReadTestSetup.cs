@@ -20,7 +20,4 @@ internal static class AllReadTestSetup {
 			.ToArrayAsync();
 		return last.Length == 0 ? Position.Start : last[0].OriginalEvent.Position;
 	}
-
-	public static Position After(Position position) =>
-		new(position.CommitPosition + 1, position.PreparePosition + 1);
 }

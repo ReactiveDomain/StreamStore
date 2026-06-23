@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/StreamStore.csproj" />
+    <Project Path="src.LocalDataStore/LocalDataStore.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TestSupport/TestSupport.csproj" />
@@ -10,6 +11,7 @@
     <Project Path="tests/API/ReactiveDomain.Sqlite/API.ReactiveDomain.Sqlite.csproj" />
     <Project Path="tests/API/ReactiveDomain.Postgres/API.ReactiveDomain.Postgres.csproj" />
     <Project Path="tests/API/ReactiveDomain.KurrentDB/API.ReactiveDomain.KurrentDB.csproj" />
+    <Project Path="tests/API/ReactiveDomain.LocalDataStore/API.ReactiveDomain.LocalDataStore.csproj" />
     <Project Path="tests/Application/Sqlite/Application.Sqlite.csproj" />
     <Project Path="tests/Application/Postgres/Application.Postgres.csproj" />
   </Folder>

@@ -1,4 +1,5 @@
 using KurrentDB.Client;
+using PowerModels.Persistence.Testing;
 
 namespace PowerModels.Persistence;
 
@@ -6,8 +7,21 @@ public class appending_to_implicitly_created_stream
 	: IClassFixture<appending_to_implicitly_created_stream.Fixture> {
 	private readonly Fixture _fixture;
 
+	// StreamStore and ESDB/KurrentDB implement idempotency differently: StreamStore is event-id-keyed and
+	// runs the expected-version check first (documented divergence, see Streams.Append.cs / EVALUATION.md),
+	// while ESDB/KurrentDB is positional — idempotent when the events reproduce what already exists at the
+	// positions the expected version implies. The cases below assert each backend's real behavior.
+	private static bool IsKurrentDb => StorageTarget.UseExternalKurrentDb;
+
 	public appending_to_implicitly_created_stream(Fixture fixture) {
 		_fixture = fixture;
+	}
+
+	private async Task AssertStreamLength(string stream, int expected) {
+		var count = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start, expected + 2)
+			.CountAsync();
+		Assert.Equal(expected, count);
 	}
 
 	[Fact]
@@ -17,11 +31,18 @@ public class appending_to_implicitly_created_stream
 		var events = _fixture.CreateTestEvents(6).ToArray();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-		// StreamStore model: idempotency dedupe only runs on Any or matching-tail-revision writes.
-		// NoStream asserts the stream does not exist; re-asserting it against a populated stream is a
-		// version conflict and is rejected before any dedupe (diverges from ESDB, which is idempotent).
-		await Assert.ThrowsAsync<WrongExpectedVersionException>(
-			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		if (IsKurrentDb) {
+			// ESDB/KurrentDB: re-appending an already-written leading event with NoStream matches the head
+			// of the stream and is idempotent — it succeeds and adds nothing.
+			await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1));
+			await AssertStreamLength(stream, events.Length);
+		} else {
+			// StreamStore: idempotency dedupe only runs on Any or matching-tail-revision writes. NoStream
+			// asserts the stream does not exist; re-asserting it against a populated stream is a version
+			// conflict, rejected before any dedupe.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(
+				() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		}
 	}
 
 	[Fact]
@@ -46,15 +67,12 @@ public class appending_to_implicitly_created_stream
 		var events = _fixture.CreateTestEvents(6).ToArray();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-		// StreamStore model: idempotency is keyed on event id, not expected version, so
-		// re-writing an existing event id is a no-op even at its matching tail revision.
-		// (ESDB would store a second copy here — deliberate divergence, see AppendToStreamInternal.)
+		// StreamStore keys idempotency on event id, so re-writing an existing id is a no-op even at its
+		// matching tail revision. ESDB/KurrentDB is positional: expected revision 5 appends after the tail,
+		// where nothing matches, so it stores a second copy.
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.StreamRevision(5), events.Take(1));
 
-		var count = await _fixture.Client
-			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start, events.Length + 2).CountAsync();
-
-		Assert.Equal(events.Length, count);
+		await AssertStreamLength(stream, IsKurrentDb ? events.Length + 1 : events.Length);
 	}
 
 	[Fact]
@@ -116,15 +134,12 @@ public class appending_to_implicitly_created_stream
 		var events = _fixture.CreateTestEvents().ToArray();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-		// StreamStore model: idempotency is keyed on event id, not expected version, so
-		// re-writing an existing event id is a no-op even at its matching tail revision.
-		// (ESDB would store a second copy here — deliberate divergence, see AppendToStreamInternal.)
+		// StreamStore keys idempotency on event id, so re-writing an existing id is a no-op even at its
+		// matching tail revision. ESDB/KurrentDB is positional: expected revision 0 appends after the tail,
+		// where nothing matches, so it stores a second copy.
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.StreamRevision(0), events.Take(1));
 
-		var count = await _fixture.Client
-			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start, events.Length + 2).CountAsync();
-
-		Assert.Equal(events.Length, count);
+		await AssertStreamLength(stream, IsKurrentDb ? events.Length + 1 : events.Length);
 	}
 
 	[Fact]
@@ -150,10 +165,16 @@ public class appending_to_implicitly_created_stream
 		var events = _fixture.CreateTestEvents().ToArray();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-		// StreamStore model: NoStream on an already-created stream is a version conflict, rejected
-		// before idempotency dedupe (diverges from ESDB, which treats the re-append as idempotent).
-		await Assert.ThrowsAsync<WrongExpectedVersionException>(
-			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		if (IsKurrentDb) {
+			// ESDB/KurrentDB: re-appending the already-written leading event with NoStream is idempotent.
+			await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1));
+			await AssertStreamLength(stream, events.Length);
+		} else {
+			// StreamStore: NoStream on an already-created stream is a version conflict, rejected before
+			// idempotency dedupe.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(
+				() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		}
 	}
 
 	[Fact]
@@ -179,10 +200,16 @@ public class appending_to_implicitly_created_stream
 		var events = _fixture.CreateTestEvents(2).ToArray();
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
-		// StreamStore model: NoStream on an already-created stream is a version conflict, rejected
-		// before idempotency dedupe (diverges from ESDB, which treats the re-append as idempotent).
-		await Assert.ThrowsAsync<WrongExpectedVersionException>(
-			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		if (IsKurrentDb) {
+			// ESDB/KurrentDB: re-appending the already-written leading event with NoStream is idempotent.
+			await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1));
+			await AssertStreamLength(stream, events.Length);
+		} else {
+			// StreamStore: NoStream on an already-created stream is a version conflict, rejected before
+			// idempotency dedupe.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(
+				() => _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events.Take(1)));
+		}
 	}
 
 	[Fact]
@@ -208,11 +235,18 @@ public class appending_to_implicitly_created_stream
 
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
 
-		// StreamStore model: idempotency dedupe only runs on Any or matching-tail-revision writes.
-		// Expecting revision 0 against a stream now at revision 1 is a past-revision conflict and is
-		// rejected before any dedupe (diverges from ESDB, which treats the re-append as idempotent).
-		await Assert.ThrowsAsync<WrongExpectedVersionException>(
-			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.StreamRevision(0), events.Skip(1)));
+		if (IsKurrentDb) {
+			// ESDB/KurrentDB: [e1] at expected revision 0 reproduces the event already at revision 1, so it
+			// is idempotent — succeeds, stream unchanged.
+			await _fixture.Client.AppendToStreamAsync(stream, StreamState.StreamRevision(0), events.Skip(1));
+			await AssertStreamLength(stream, events.Length);
+		} else {
+			// StreamStore: idempotency dedupe only runs on Any or matching-tail-revision writes. Expecting
+			// revision 0 against a stream now at revision 1 is a past-revision conflict, rejected before
+			// any dedupe.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(
+				() => _fixture.Client.AppendToStreamAsync(stream, StreamState.StreamRevision(0), events.Skip(1)));
+		}
 	}
 
 	[Fact]

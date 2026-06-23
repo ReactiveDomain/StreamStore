@@ -34,7 +34,7 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 	[Fact]
 	public async Task return_events_in_reversed_order_compared_to_written() {
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Backwards, _fixture.LastGlobalPosition)
+			.ReadAllAsync(Direction.Backwards, _fixture.BackwardAnchor)
 			.ToArrayAsync();
 
 		Assert.True(EventDataComparer.Equal(
@@ -45,7 +45,7 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 	[Fact]
 	public async Task return_single_event() {
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Backwards, _fixture.LastGlobalPosition, maxCount: 4096)
+			.ReadAllAsync(Direction.Backwards, _fixture.BackwardAnchor, maxCount: 4096)
 			.ToArrayAsync();
 
 		var actualEvent = Assert.Single(events.AsResolvedTestEvents([_fixture.Events.Last()]));
@@ -79,7 +79,7 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 		});
 
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Backwards, _fixture.LastGlobalPosition, maxCount: int.MaxValue)
+			.ReadAllAsync(Direction.Backwards, _fixture.BackwardAnchor, maxCount: int.MaxValue)
 			.ToArrayAsync();
 
 		Assert.True(EventDataComparer.Equal(
@@ -89,13 +89,24 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 
 	private async Task<List<ResolvedEvent>> ReadAllInSlices(int sliceSize) {
 		var all = new List<ResolvedEvent>();
-		var position = _fixture.LastGlobalPosition;
 		var expectedIds = AllTestResults.ExpectedEventIds(_fixture.Events);
 
+		// Page through $all by continuing from each slice's last *actual* event position rather than
+		// synthesizing the next position arithmetically. On real KurrentDB an $all position is a
+		// transaction-log byte offset, not a sequential index, so position-1 lands mid-record and the
+		// log reader misframes ("Something is seriously wrong in chunk"). Reading inclusively from a real
+		// event position and dropping the duplicate boundary event is correct for every backend.
+		var cursor = _fixture.BackwardAnchor;
+		var startInclusive = true;
 		while (all.Count(e => AllTestResults.IsExpectedAllEvent(e, expectedIds)) < _fixture.Events.Length) {
-			var slice = await _fixture.Client
-				.ReadAllAsync(Direction.Backwards, position, maxCount: sliceSize)
+			var boundary = cursor;
+			var page = await _fixture.Client
+				.ReadAllAsync(Direction.Backwards, boundary, maxCount: startInclusive ? sliceSize : sliceSize + 1)
 				.ToArrayAsync();
+
+			var slice = (startInclusive ? page : page.Where(e => e.OriginalPosition!.Value != boundary))
+				.Take(sliceSize)
+				.ToArray();
 
 			if (slice.Length == 0) {
 				break;
@@ -108,7 +119,8 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 				break;
 			}
 
-			position = new Position(last.CommitPosition - 1, last.PreparePosition - 1);
+			cursor = last;
+			startInclusive = false;
 		}
 
 		return all;
@@ -118,7 +130,7 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 	public async Task max_count_is_respected() {
 		var maxCount = _fixture.Events.Length / 2;
 		var events = await _fixture.Client
-			.ReadAllAsync(Direction.Backwards, _fixture.LastGlobalPosition, maxCount)
+			.ReadAllAsync(Direction.Backwards, _fixture.BackwardAnchor, maxCount)
 			.ToArrayAsync();
 
 		Assert.Equal(maxCount, events.Length);
@@ -129,6 +141,12 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 		public EventData[] Events { get; }
 		public Position FirstGlobalPosition { get; private set; }
 		public Position LastGlobalPosition { get; private set; }
+
+		// Anchor for backward $all reads. KurrentDB's ReadAll(Backwards, P) is *exclusive* of the event
+		// at P, while StreamStore treats it inclusive; anchoring at LastGlobalPosition therefore drops the
+		// fixture's last event on KurrentDB. Anchoring strictly *after* the last event makes backward reads
+		// include it on either backend (the sentinel itself is filtered out of results by event id).
+		public Position BackwardAnchor { get; private set; }
 
 		public Fixture() {
 			Events = CreateTestEvents(count: 22).ToArray();
@@ -141,6 +159,12 @@ public class read_all_events_backward : IClassFixture<read_all_events_backward.F
 
 			await Client.AppendToStreamAsync(StreamName, StreamState.NoStream, Events);
 			(FirstGlobalPosition, LastGlobalPosition) = await AllReadTestSetup.StreamGlobalPositions(Client, StreamName);
+
+			// A throwaway sentinel append yields a concrete $all position strictly after the fixture's
+			// last event; both backends populate WriteResult.LogPosition.
+			var sentinel = await Client.AppendToStreamAsync(
+				$"{StreamName}_sentinel", StreamState.NoStream, CreateTestEvents(1));
+			BackwardAnchor = sentinel.LogPosition;
 		}
 
 		protected override Task When() => Task.CompletedTask;

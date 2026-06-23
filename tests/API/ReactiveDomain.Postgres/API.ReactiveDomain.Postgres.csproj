@@ -18,6 +18,7 @@
 	<ItemGroup>
 		<ProjectReference Include="..\..\TestSupport\TestSupport.csproj" />
 		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
+		<ProjectReference Include="..\..\..\src.LocalDataStore\LocalDataStore.csproj" />
 		<Compile Include="..\ReactiveDomain\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
 	</ItemGroup>
 	<ItemGroup>
