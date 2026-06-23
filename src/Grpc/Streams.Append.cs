@@ -21,7 +21,7 @@ partial class Streams {
 		var expectedVersion = options.ExpectedStreamRevisionCase switch {
 			AppendReq.Types.Options.ExpectedStreamRevisionOneofCase.Revision => Convert.ToInt64(options.Revision),
 			AppendReq.Types.Options.ExpectedStreamRevisionOneofCase.Any => -2,
-			AppendReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -3,
+			AppendReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -4,
 			AppendReq.Types.Options.ExpectedStreamRevisionOneofCase.NoStream => -1,
 			_ => throw RpcExceptions.InvalidArgument(options.ExpectedStreamRevisionCase)
 		};
@@ -136,7 +136,7 @@ partial class Streams {
 		}
 
 		switch (expectedVersion) {
-			case -3:
+			case -4:
 				response.WrongExpectedVersion.ExpectedStreamExists = new Empty();
 				response.WrongExpectedVersion.StreamExists2060 = new Empty();
 				break;

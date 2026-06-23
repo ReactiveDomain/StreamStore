@@ -18,7 +18,14 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 	public UserCredentials AdminCredentials { get; } = new("admin", "changeit");
 
 	public async Task InitializeAsync() {
-		if (StorageTarget.Backend == StorageBackend.Postgres) {
+		if (StorageTarget.UseExternalKurrentDb) {
+			var connectionString = KurrentDbConnection.Require();
+			_connection = new ESDBConnectionWrapper(
+				"WebDbFixture",
+				new Uri(connectionString),
+				bearerToken: null,
+				NullLogger.Instance);
+		} else if (StorageTarget.Backend == StorageBackend.Postgres) {
 			var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
 			_connection = new ESDBConnectionWrapper(
 				"WebDbFixture",
@@ -32,6 +39,25 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 				new Uri($"esdb://localhost:{shared.Port}/?tlsVerifyCert=false"),
 				bearerToken: null,
 				NullLogger.Instance);
+		}
+
+		WarmUp(_connection);
+	}
+
+	// The shared connection cold-starts its HTTP/2 channel on first use; the first calls can race and fail
+	// with transient "Unavailable"/handshake errors before the channel stabilizes — which otherwise surfaces
+	// as whole test classes failing in their constructors (which seed events). Mirror ReactiveDomain's
+	// EventStoreConnectionManager: poll a read on this very connection until it round-trips. Reading a
+	// non-existent stream returns a StreamNotFoundSlice without throwing once the channel is live.
+	private static void WarmUp(IStreamStoreConnection connection) {
+		const int maxAttempts = 50;
+		for (var attempt = 1; ; attempt++) {
+			try {
+				connection.ReadStreamForward("warmup-probe-stream", 0, 1);
+				return;
+			} catch when (attempt < maxAttempts) {
+				Thread.Sleep(100);
+			}
 		}
 	}
 

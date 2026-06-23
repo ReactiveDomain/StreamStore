@@ -15,11 +15,14 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 	private readonly IList<IDisposable> _disposables;
 	private GrpcTestServer? _ownedTestServer;
 	private int _port;
+	private string? _targetConnectionString;
 	private string? _isolatedDatabaseFile;
 	private string? _postgresAdminConnectionString;
 	private string? _postgresDatabaseName;
 
-	public GrpcTestServer TestServer => _ownedTestServer ?? SharedTestServer;
+	public GrpcTestServer TestServer => UsesExternalTarget
+		? throw new InvalidOperationException("External KurrentDB target does not host a local GrpcTestServer.")
+		: _ownedTestServer ?? SharedTestServer;
 
 	private GrpcTestServer SharedTestServer =>
 		StorageTarget.Backend == StorageBackend.Postgres
@@ -31,7 +34,9 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 
 	protected virtual int MaxAppendSize => DefaultMaxAppendSize;
 	protected virtual int MaxEventSize => DefaultMaxEventSize;
-	internal Grpc.Streams Streams => TestServer.Streams;
+	internal Grpc.Streams Streams => UsesExternalTarget
+		? throw new InvalidOperationException("External KurrentDB target does not expose StreamStore internals.")
+		: TestServer.Streams;
 	protected virtual int MaxDiscoverAttempts => 20;
 
 	// Stop/start and custom server limits need a private host on an isolated store.
@@ -41,6 +46,7 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 	protected virtual bool RequiresDedicatedDatabase => false;
 
 	protected string? PostgresConnectionString { get; set; }
+	protected bool UsesExternalTarget => StorageTarget.UseExternalKurrentDb;
 
 	private bool UseSharedHost => !UseIsolatedHost;
 
@@ -78,6 +84,20 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 			metadata: Encoding.UTF8.GetBytes("\"" + new string('$', metadataSize) + "\""));
 
 	public virtual async Task InitializeAsync() {
+		if (UsesExternalTarget) {
+			if (UseIsolatedHost) {
+				throw new InvalidOperationException(
+					"PrivateServer and DedicatedDatabase test modes are not supported for the external KurrentDB target.");
+			}
+
+			_targetConnectionString = KurrentDbConnection.Require();
+			Settings = CreateSettings();
+			Client = new KurrentDBClient(Settings);
+			await Given().WithTimeout(TimeSpan.FromMinutes(5));
+			await When().WithTimeout(TimeSpan.FromMinutes(5));
+			return;
+		}
+
 		if (UseSharedHost) {
 			if (StorageTarget.Backend == StorageBackend.Postgres) {
 				var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
@@ -110,7 +130,8 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 	}
 
 	private KurrentDBClientSettings CreateSettings() {
-		var settings = KurrentDBClientSettings.Create($"esdb://localhost:{_port}/?tlsVerifyCert=false");
+		var connectionString = _targetConnectionString ?? $"esdb://localhost:{_port}/?tlsVerifyCert=false";
+		var settings = KurrentDBClientSettings.Create(connectionString);
 
 		settings.DefaultDeadline = Debugger.IsAttached
 			? null
@@ -163,4 +184,4 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 		return $"{type.DeclaringType?.Name}.{testMethod ?? "unknown"}";
 	}
 }
-
+

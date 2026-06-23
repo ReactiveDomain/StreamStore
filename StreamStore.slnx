@@ -6,8 +6,10 @@
     <Project Path="tests/TestSupport/TestSupport.csproj" />
     <Project Path="tests/API/Grpc.Sqlite/API.Grpc.Sqlite.csproj" />
     <Project Path="tests/API/Grpc.Postgres/API.Grpc.Postgres.csproj" />
+    <Project Path="tests/API/Grpc.KurrentDB/API.Grpc.KurrentDB.csproj" />
     <Project Path="tests/API/ReactiveDomain.Sqlite/API.ReactiveDomain.Sqlite.csproj" />
     <Project Path="tests/API/ReactiveDomain.Postgres/API.ReactiveDomain.Postgres.csproj" />
+    <Project Path="tests/API/ReactiveDomain.KurrentDB/API.ReactiveDomain.KurrentDB.csproj" />
     <Project Path="tests/Application/Sqlite/Application.Sqlite.csproj" />
     <Project Path="tests/Application/Postgres/Application.Postgres.csproj" />
   </Folder>

@@ -76,16 +76,30 @@ public class StreamStoreReadTests {
 	}
 	*/
 	[Fact]
-	public void can_delete_missing_streams() {
+	public void soft_deleting_a_missing_stream_throws() {
+		// A soft delete writes a $tb metadata marker to hide a stream's events. A stream that has never
+		// existed (no events and no metastream) has nothing to hide, so ESDB/KurrentDB reject it with
+		// WrongExpectedVersion regardless of expected version — including Any. (The legacy ESDB acceptance
+		// suite only "deletes a missing stream" after first calling SetStreamMetadata, which creates the
+		// metastream; this suite deliberately does not prime metadata.)
 		foreach (var conn in _stores) {
 			var name = $"Missing-{Guid.NewGuid()}";
-			conn.DeleteStream(name, ExpectedVersion.Any);
-			conn.DeleteStream(name, ExpectedVersion.EmptyStream);
-			conn.DeleteStream(name, ExpectedVersion.NoStream);
+			Assert.Throws<WrongExpectedVersionException>(() => conn.DeleteStream(name, ExpectedVersion.Any));
+			Assert.Throws<WrongExpectedVersionException>(() => conn.DeleteStream(name, ExpectedVersion.EmptyStream));
+			Assert.Throws<WrongExpectedVersionException>(() => conn.DeleteStream(name, ExpectedVersion.NoStream));
 
-			Assert.Throws<ArgumentOutOfRangeException>(
-				() => conn.DeleteStream(name, ExpectedVersion.StreamExists)
-			);
+			// StreamExists (-4) is rejected client-side by the wrapper before it reaches the server.
+			Assert.Throws<ArgumentOutOfRangeException>(() => conn.DeleteStream(name, ExpectedVersion.StreamExists));
+		}
+	}
+
+	[Fact]
+	public void hard_deleting_a_missing_stream_succeeds() {
+		// Unlike a soft delete, a hard delete (tombstone) writes a permanent "deleted" marker, which is
+		// meaningful even for a stream that never existed, so Any/NoStream succeed.
+		foreach (var conn in _stores) {
+			conn.HardDeleteStream($"Missing-{Guid.NewGuid()}", ExpectedVersion.Any);
+			conn.HardDeleteStream($"Missing-{Guid.NewGuid()}", ExpectedVersion.NoStream);
 		}
 	}
 

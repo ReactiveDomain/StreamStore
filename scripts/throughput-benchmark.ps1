@@ -16,7 +16,9 @@ param(
     [int]   $EventSize = 1440,
     # IPv4, not localhost: avoids the stale ::1 WSL relay on Docker Desktop/Windows after a recreate.
     [string] $SqliteTarget = "esdb://127.0.0.1:8080?tls=false",
-    [string] $PostgresTarget = "esdb://127.0.0.1:8081?tls=false"
+    [string] $PostgresTarget = "esdb://127.0.0.1:8081?tls=false",
+    [switch] $IncludeKurrentDB,
+    [string] $KurrentDbTarget = "esdb://127.0.0.1:2113?tls=false"
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,4 +41,8 @@ foreach ($batch in $Batches) {
     Run $SqliteTarget $batch | Select-String 'WRITE|READ' | ForEach-Object { "    $_" }
     Write-Host "  Postgres (container, over network):"
     Run $PostgresTarget $batch | Select-String 'WRITE|READ' | ForEach-Object { "    $_" }
+    if ($IncludeKurrentDB) {
+        Write-Host "  KurrentDB (standard docker node):"
+        Run $KurrentDbTarget $batch | Select-String 'WRITE|READ' | ForEach-Object { "    $_" }
+    }
 }

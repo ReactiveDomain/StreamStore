@@ -60,8 +60,9 @@ slightly favoring SQLite (local file vs Postgres-over-network). Reads are not th
 ### Containerized (the meaningful comparison)
 
 ```bash
-docker compose -f docker-compose.benchmark.yml up --build -d   # SQLite host :8080, Postgres host :8081
-pwsh scripts/throughput-benchmark.ps1 -Batches 10,65,1000      # warmed-up sweep, both backends
+docker compose -f docker-compose.benchmark.yml up --build -d   # SQLite host :8080, Postgres host :8081, KurrentDB :2113
+pwsh scripts/throughput-benchmark.ps1 -Batches 10,65,1000      # warmed-up sweep, StreamStore backends
+pwsh scripts/throughput-benchmark.ps1 -Batches 10,65,1000 -IncludeKurrentDB  # add standard KurrentDB docker node
 docker compose -f docker-compose.benchmark.yml down -v
 ```
 

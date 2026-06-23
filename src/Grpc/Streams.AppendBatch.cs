@@ -69,7 +69,7 @@ partial class Streams {
 			var softDeletedStream = !IsMetastream(streamName) && IsSoftDeleted(command, streamName);
 			var softDeletedMeta = IsMetastream(streamName) && IsSoftDeleted(command, OriginalStreamOf(streamName));
 
-			if (softDeletedStream && expectedVersion == -3) {
+			if (softDeletedStream && expectedVersion == -4) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
 
@@ -77,7 +77,7 @@ partial class Streams {
 				expectedVersion == -2
 				|| expectedVersion == currentRevision
 				|| (softDeletedStream && expectedVersion == -1)
-				|| (expectedVersion == -3
+				|| (expectedVersion == -4
 				    && (currentRevision >= 0 || GetStreamVersion(command, MetastreamOf(streamName)) >= 0));
 
 			if (!VersionSatisfied(revision)) {

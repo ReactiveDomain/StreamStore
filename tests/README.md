@@ -8,9 +8,9 @@ Tests mirror how the product chooses storage at deploy time: each supported `Sto
 | --- | --- |
 | `TestSupport/` | Shared hosts (`PostgresSharedGrpcHost`, `SqliteSharedGrpcHost`), `GrpcTestServer`, shared credentials |
 | `API/Grpc/` | Shared gRPC API sources |
-| `API/Grpc.Sqlite` / `Grpc.Postgres` | Shell: links `API/Grpc`, sets `StorageTarget` |
+| `API/Grpc.Sqlite` / `Grpc.Postgres` / `Grpc.KurrentDB` | Shell: links `API/Grpc`, sets `StorageTarget` |
 | `API/ReactiveDomain/` | Shared ReactiveDomain API sources |
-| `API/ReactiveDomain.Sqlite` / `.Postgres` | Shell: links RD sources, sets `StorageTarget` |
+| `API/ReactiveDomain.Sqlite` / `.Postgres` / `.KurrentDB` | Shell: links RD sources, sets `StorageTarget` |
 | `Application/Sqlite/` | SQLite-only: backup, WAL probes, stop-accepting-writes (isolated DB) |
 | `Application/Postgres/` | Postgres-only: advisory lock, counter, DDL, constraint routing |
 
@@ -38,6 +38,7 @@ Private-server tests use **private host + isolated database/file** (`RequiresPri
 | **Sqlite** | None — shared temp file per process, in-process host |
 | **Postgres (CI)** | `STREAMSTORE_PG_CONNECTION` set (GHA Postgres 16 service) |
 | **Postgres (local)** | Docker running **or** set `STREAMSTORE_PG_CONNECTION` to an admin-capable connection string. If unset, Testcontainers starts Postgres 16 on first use. |
+| **KurrentDB (local/CI)** | Docker running **or** set `STREAMSTORE_KURRENTDB_CONNECTION`. If unset, tests start `docker.kurrent.io/kurrent-latest/kurrentdb:latest` via Testcontainers in insecure single-node mode. |
 
 Do not pipe `dotnet test` through `Select-Object -Last` on Windows — it buffers all output and looks hung.
 
@@ -54,8 +55,10 @@ Do not pipe `dotnet test` through `Select-Object -Last` on Windows — it buffer
 ```bash
 dotnet test tests/API/Grpc.Sqlite
 dotnet test tests/API/Grpc.Postgres
+dotnet test tests/API/Grpc.KurrentDB
 dotnet test tests/API/ReactiveDomain.Sqlite
 dotnet test tests/API/ReactiveDomain.Postgres
+dotnet test tests/API/ReactiveDomain.KurrentDB
 dotnet test tests/Application/Sqlite
 dotnet test tests/Application/Postgres
 ```
@@ -123,6 +126,8 @@ dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter=
 | `postgres-dedicated` | `Category=DedicatedDatabase` | **Required** |
 | `postgres-long` | LongRunning tier | Informational |
 | `postgres-no-max-position-grep` | No `MAX(position)` in append path | **Required** |
+| `kurrentdb-grpc-main` | KurrentDB gRPC compatibility tier (external target) | Informational |
+| `kurrentdb-reactivedomain-main` | KurrentDB ReactiveDomain compatibility tier (external target) | Informational |
 
 ---
 

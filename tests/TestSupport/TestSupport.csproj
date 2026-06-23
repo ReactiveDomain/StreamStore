@@ -7,8 +7,10 @@
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
 	</ItemGroup>
 	<ItemGroup>
+		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
 		<PackageReference Include="Npgsql" Version="10.0.0" />
+		<PackageReference Include="Testcontainers" Version="4.10.0" />
 		<PackageReference Include="Testcontainers.PostgreSql" Version="4.10.0" />
 	</ItemGroup>
 	<ItemGroup>

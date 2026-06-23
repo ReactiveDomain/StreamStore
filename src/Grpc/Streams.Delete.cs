@@ -12,7 +12,7 @@ partial class Streams {
 		var expectedVersion = options.ExpectedStreamRevisionCase switch {
 			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.Revision => Convert.ToInt64(options.Revision),
 			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.Any => -2,
-			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -3,
+			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -4,
 			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.NoStream => -1,
 			_ => throw RpcExceptions.InvalidArgument(options.ExpectedStreamRevisionCase)
 		};
@@ -29,7 +29,7 @@ partial class Streams {
 		var expectedVersion = options.ExpectedStreamRevisionCase switch {
 			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.Revision => Convert.ToInt64(options.Revision),
 			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.Any => -2,
-			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -3,
+			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.StreamExists => -4,
 			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.NoStream => -1,
 			_ => throw RpcExceptions.InvalidArgument(options.ExpectedStreamRevisionCase)
 		};
@@ -116,7 +116,7 @@ partial class Streams {
 
 		var versionOk = expectedVersion switch {
 			-2 => true,
-			-3 => revision >= 0,
+			-4 => revision >= 0,
 			-1 => revision < 0,
 			_ => expectedVersion == revision
 		};
@@ -126,6 +126,15 @@ partial class Streams {
 		}
 
 		var metastream = MetastreamOf(streamName);
+
+		// A soft delete only marks existing data as deleted (it writes a $tb marker to the metastream). A
+		// stream that has never existed — no events and no metastream — has nothing to soft-delete, so reject
+		// it with WrongExpectedVersion regardless of expected version. This mirrors ESDB/KurrentDB, whose
+		// soft-delete path applies this guard after the expected-version check. (Tombstone/hard delete has no
+		// such guard: a permanent tombstone is meaningful even for a never-existent stream.)
+		if (revision < 0 && GetStreamVersion(command, metastream) < 0) {
+			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
+		}
 		(var position, var metastreamHeader) = WriteMetadataEvent(command, metastream, BuildSoftDeleteMetadata(),
 			GetLastUsedGlobalPosition(command), bypassStreamHeaderCache: true);
 
