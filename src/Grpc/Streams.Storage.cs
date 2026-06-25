@@ -2,7 +2,6 @@ using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 
@@ -10,32 +9,39 @@ using Npgsql;
 namespace PowerModels.Persistence.Grpc;
 
 partial class Streams {
-	private static readonly long PostgresWriterLockKey = BitConverter.ToInt64(
-		SHA256.HashData(Encoding.UTF8.GetBytes("StreamStore.Writer"))[..8]);
-
 	private NpgsqlDataSource? _postgresDataSource;
-	private long _nextPosition;
 
-	private void InitializeStorage() {
-		switch (_backend) {
-			case StorageBackend.Sqlite:
-				InitializeSqliteSchema();
-				break;
-			case StorageBackend.Postgres:
-				InitializePostgresSchema();
-				AcquirePostgresWriterLock();
-				using (var command = _writeConnection.CreateCommand()) {
-					_nextPosition = ReadGlobalMaxPosition(command);
-				}
+	// Per-schema advisory lock key, so each writer locks only its own partition (and two processes can own disjoint
+	// schema sets). A conflict on a schema this instance owns still throws, preserving single-writer-per-schema.
+	private static long PartitionWriterLockKey(string schema) =>
+		BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes("StreamStore.Writer:" + schema)).AsSpan(0, 8));
 
-				break;
-			default:
-				throw new InvalidOperationException($"Unknown storage backend: {_backend}");
+	private void AcquirePartitionLock(DbConnection connection, long lockKey, string schema) {
+		using var command = connection.CreateCommand();
+		command.CommandText = "SELECT pg_try_advisory_lock(@key);";
+		command.AddWithValue("@key", lockKey);
+		var acquired = command.ExecuteScalarLogged(_logger) is true;
+		if (!acquired) {
+			throw new InvalidOperationException(
+				$"Could not acquire StreamStore writer advisory lock for schema '{schema}'. " +
+				"Another instance may already be writing to it.");
 		}
 	}
 
-	private void InitializeSqliteSchema() {
-		using var command = _writeConnection.CreateCommand();
+	// Postgres-only: pin a connection's search_path to a schema so the unqualified table/function references in every
+	// query resolve there. `public` is the server default, so it is left unset (no per-call round trip).
+	private void SetSearchPath(DbConnection connection, string schema) {
+		if (_backend != StorageBackend.Postgres || schema == PublicSchema) {
+			return;
+		}
+
+		using var command = connection.CreateCommand();
+		command.CommandText = $"SET search_path = \"{schema}\";";
+		command.ExecuteNonQueryLogged(_logger);
+	}
+
+	private void InitializeSqliteSchema(DbConnection connection) {
+		using var command = connection.CreateCommand();
 		command.CommandText =
 			"""
 			PRAGMA journal_mode = WAL;
@@ -74,8 +80,18 @@ partial class Streams {
 		command.ExecuteNonQueryLogged(_logger);
 	}
 
-	private void InitializePostgresSchema() {
-		using var command = _writeConnection.CreateCommand();
+	// Provision one partition schema (idempotent): create the schema, pin search_path to it, and create its tables,
+	// index, and the streamstore_append_batch function. The function's unqualified table references resolve to this
+	// same schema under search_path at call time.
+	private void ProvisionPostgresSchema(DbConnection connection, string schema) {
+		using var command = connection.CreateCommand();
+		if (schema != PublicSchema) {
+			command.CommandText = $"CREATE SCHEMA IF NOT EXISTS \"{schema}\";";
+			command.ExecuteNonQueryLogged(_logger);
+		}
+
+		SetSearchPath(connection, schema);
+
 		command.CommandText =
 			"""
 			CREATE TABLE IF NOT EXISTS streams (
@@ -159,37 +175,6 @@ partial class Streams {
 		command.ExecuteNonQueryLogged(_logger);
 	}
 
-	private void AcquirePostgresWriterLock() {
-		using var command = _writeConnection.CreateCommand();
-		command.CommandText = "SELECT pg_try_advisory_lock(@key);";
-		command.AddWithValue("@key", PostgresWriterLockKey);
-		var acquired = command.ExecuteScalarLogged(_logger) is true;
-		if (!acquired) {
-			throw new InvalidOperationException(
-				"Could not acquire StreamStore writer advisory lock. Another instance may already be writing to this database.");
-		}
-	}
-
-	private void ReleasePostgresWriterLock() {
-		if (_backend != StorageBackend.Postgres || _writeConnection.State != ConnectionState.Open) {
-			return;
-		}
-
-		try {
-			using var command = _writeConnection.CreateCommand();
-			command.CommandText = "SELECT pg_advisory_unlock(@key);";
-			command.AddWithValue("@key", PostgresWriterLockKey);
-			command.ExecuteNonQueryLogged(_logger);
-		} catch (Exception ex) {
-			_logger.LogWarning(ex, "Failed to release Postgres writer advisory lock.");
-		}
-	}
-
-	private DbTransaction BeginWriteTransaction() =>
-		_backend == StorageBackend.Postgres
-			? _writeConnection.BeginTransaction(IsolationLevel.ReadCommitted)
-			: _writeConnection.BeginTransaction(IsolationLevel.Serializable);
-
 	private DbTransaction BeginReadTransaction(DbConnection connection) {
 		if (_backend == StorageBackend.Postgres) {
 			return connection.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -259,20 +244,12 @@ partial class Streams {
 			? ex is PostgresException { ConstraintName: "uq_messages_stream_event_id" }
 			: IsUniqueConstraintViolation(ex);
 
-	private void CommitWritePosition(long position) {
+	private void CommitWritePosition(PartitionWriter writer, long position) {
 		if (_backend == StorageBackend.Postgres) {
-			_nextPosition = position;
+			writer.NextPosition = position;
 		}
 	}
 
-	private long GetStartingPositionForBatch() =>
-		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPositionOnWriteConnection();
-
-	private long GetLastUsedGlobalPosition(DbCommand command) =>
-		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPosition(command);
-
-	private long ReadGlobalMaxPositionOnWriteConnection() {
-		using var command = _writeConnection.CreateCommand();
-		return ReadGlobalMaxPosition(command);
-	}
+	private long GetLastUsedGlobalPosition(PartitionWriter writer, DbCommand command) =>
+		_backend == StorageBackend.Postgres ? writer.NextPosition : ReadGlobalMaxPosition(command);
 }

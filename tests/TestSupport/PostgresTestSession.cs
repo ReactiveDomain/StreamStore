@@ -19,11 +19,11 @@ public sealed class PostgresTestSession : IAsyncDisposable {
 		Streams = streams;
 	}
 
-	public static async Task<PostgresTestSession> CreateAsync() {
+	public static async Task<PostgresTestSession> CreateAsync(IReadOnlyList<string>? schemaPrefixes = null) {
 		var adminConnectionString = PostgresAdminConnection.Require();
 		var (connectionString, databaseName) =
 			await PostgresTestDatabase.CreateUniqueAsync(adminConnectionString);
-		var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+		var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString, schemaPrefixes), new SystemClock(),
 			NullLogger<Grpc.Streams>.Instance);
 		return new PostgresTestSession(adminConnectionString, connectionString, databaseName, streams);
 	}

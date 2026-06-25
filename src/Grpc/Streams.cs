@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Threading.Channels;
 using KurrentDB.Client;
@@ -18,9 +19,14 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 	private readonly ISystemClock _systemClock;
 	private readonly int _maxAppendSize;
 	private readonly int _maxEventSize;
-	private readonly DbConnection _writeConnection;
 	private readonly CancellationTokenSource _cts = new();
 	private readonly Func<DbConnection> _readConnectionFactory;
+
+	// Each partition (schema) has its own writer; reads/writes route to one by the `streamstore-partition` header.
+	// `public` (+ any STREAMSTORE_PG_SCHEMAS pre-seeds) is provisioned at startup, the rest lazily by EnsurePartition.
+	private readonly Func<string, DbConnection> _writeConnectionFactory;
+	private readonly ConcurrentDictionary<string, PartitionWriter> _writers = new();
+	private readonly object _provisionLock = new();
 
 	private readonly DeterministicGuidGenerator _eventTypeDeterministicGuidGenerator =
 		new(Guid.Parse(EventTypeNamespace));
@@ -30,22 +36,9 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 
 	public event EventHandler? OnActivity;
 
-	private readonly Channel<Unit> _writeCompleted = Channel.CreateBounded<Unit>(new BoundedChannelOptions(1) {
-		SingleReader = true,
-		SingleWriter = true,
-		FullMode = BoundedChannelFullMode.DropNewest
-	});
-
-	private readonly Channel<WriteMessage> _writes = Channel.CreateBounded<WriteMessage>(new BoundedChannelOptions(1) {
-		SingleReader = true,
-		SingleWriter = true,
-		AllowSynchronousContinuations = true,
-		FullMode = BoundedChannelFullMode.Wait
-	});
-
 	private readonly Channel<Unit> _activity = Channel.CreateBounded<Unit>(new BoundedChannelOptions(1) {
 		SingleReader = true,
-		SingleWriter = true,
+		SingleWriter = false,
 		FullMode = BoundedChannelFullMode.DropNewest
 	});
 
@@ -69,11 +62,11 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 				var databaseFile = storage.DatabaseFile
 				                   ?? throw new ArgumentException("SQLite storage requires a database file.",
 					                   nameof(storage));
-				_writeConnection = new SqliteConnection(new SqliteConnectionStringBuilder {
+				var writeConnectionString = new SqliteConnectionStringBuilder {
 					DataSource = databaseFile.FullName,
 					Mode = SqliteOpenMode.ReadWriteCreate,
 					Pooling = false
-				}.ToString());
+				}.ToString();
 
 				var readConnectionString = new SqliteConnectionStringBuilder {
 					DataSource = databaseFile.FullName,
@@ -81,8 +74,8 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 					Pooling = true
 				}.ToString();
 
+				_writeConnectionFactory = _ => new SqliteConnection(writeConnectionString);
 				_readConnectionFactory = CreateSqliteReadConnectionFactory(readConnectionString);
-				_writeConnection.Open();
 				break;
 			}
 			case StorageBackend.Postgres: {
@@ -92,20 +85,69 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 				var builder = new NpgsqlConnectionStringBuilder(connectionString) {
 					Pooling = false
 				};
-				_writeConnection = new NpgsqlConnection(builder.ConnectionString);
 				_postgresDataSource = NpgsqlDataSource.Create(connectionString);
+				_writeConnectionFactory = _ => new NpgsqlConnection(builder.ConnectionString);
 				_readConnectionFactory = () => _postgresDataSource.OpenConnection();
-				_writeConnection.Open();
+				foreach (var prefix in storage.SchemaPrefixes ?? []) {
+					_schemaPrefixes.Add(ValidateSchemaPrefix(prefix));
+				}
+
 				break;
 			}
 			default:
 				throw new ArgumentOutOfRangeException(nameof(storage), storage.Backend, "Unsupported storage backend.");
 		}
 
-		InitializeStorage();
-		_ = WriteLoop();
+		// Provision the default writer plus any configured pre-seeds up front; everything else is created on demand.
+		EnsurePartition(PublicSchema);
+		foreach (var prefix in _schemaPrefixes) {
+			EnsurePartition(prefix);
+		}
+
 		_ = ActivityLoop();
-		_ = WriteCompletedLoop();
+	}
+
+	private PartitionWriter PublicWriter => _writers[PublicSchema];
+
+	// Idempotent provisioning entry point used by both reads and writes. Builds the schema's objects and its writer
+	// once; concurrent first-touches of the same new partition race into a single creation.
+	private PartitionWriter EnsurePartition(string schema) {
+		if (_writers.TryGetValue(schema, out var existing)) {
+			return existing;
+		}
+
+		lock (_provisionLock) {
+			if (_writers.TryGetValue(schema, out existing)) {
+				return existing;
+			}
+
+			var writer = CreateWriter(schema);
+			_writers[schema] = writer;
+			return writer;
+		}
+	}
+
+	private PartitionWriter CreateWriter(string schema) {
+		var connection = _writeConnectionFactory(schema);
+		connection.Open();
+
+		long initialPosition = 0;
+		long? lockKey = null;
+
+		if (_backend == StorageBackend.Postgres) {
+			SetSearchPath(connection, schema);
+			ProvisionPostgresSchema(connection, schema);
+			lockKey = PartitionWriterLockKey(schema);
+			AcquirePartitionLock(connection, lockKey.Value, schema);
+			using var command = connection.CreateCommand();
+			initialPosition = ReadGlobalMaxPosition(command);
+		} else {
+			InitializeSqliteSchema(connection);
+		}
+
+		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition, _cts.Token);
+		writer.Start();
+		return writer;
 	}
 
 	private static Func<DbConnection> CreateSqliteReadConnectionFactory(string readConnectionString) => () => {
@@ -117,73 +159,69 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 		return connection;
 	};
 
-	private async Task WriteLoop() {
-		await foreach (var message in _writes.Reader.ReadAllAsync(_cts.Token)) {
-			try {
-				switch (message) {
-					case WriteMessage.Append(var streamName, var expectedVersion, var events, var responseTcs):
-						try {
-							responseTcs.TrySetResult(AppendToStreamInternal(streamName, expectedVersion, events));
-						} catch (Exception ex) {
-							_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
-							// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
-								// same id twice in one batch), both surface as WrongExpectedVersion. On Postgres these
-								// are distinct named constraints; on SQLite both are the generic unique violation.
-								// Either way a raw provider exception must not cross the gRPC edge.
-								if (IsStreamVersionConstraintViolation(ex) || IsStreamEventIdConstraintViolation(ex)) {
-								responseTcs.TrySetException(RpcExceptions.WrongExpectedVersion("append",
-									streamName.ToString(), expectedVersion));
-							} else {
-								responseTcs.TrySetException(ex);
-							}
-						}
-
-						break;
-					case WriteMessage.Delete(var streamName, var expectedVersion, var responseTcs):
-						try {
-							responseTcs.TrySetResult(DeleteStreamInternal(streamName, expectedVersion));
-						} catch (Exception ex) {
-							_logger.LogError(ex, "Could not delete stream {streamName}", streamName);
+	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
+		try {
+			switch (message) {
+				case WriteMessage.Append(var streamName, var expectedVersion, var events, var responseTcs):
+					try {
+						responseTcs.TrySetResult(AppendToStreamInternal(writer, streamName, expectedVersion, events));
+					} catch (Exception ex) {
+						_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
+						// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
+						// same id twice in one batch), both surface as WrongExpectedVersion. On Postgres these are
+						// distinct named constraints; on SQLite both are the generic unique violation. Either way a
+						// raw provider exception must not cross the gRPC edge.
+						if (IsStreamVersionConstraintViolation(ex) || IsStreamEventIdConstraintViolation(ex)) {
+							responseTcs.TrySetException(RpcExceptions.WrongExpectedVersion("append",
+								streamName.ToString(), expectedVersion));
+						} else {
 							responseTcs.TrySetException(ex);
 						}
+					}
 
-						break;
-					case WriteMessage.Tombstone(var streamName, var expectedVersion, var responseTcs):
-						try {
-							responseTcs.TrySetResult(TombstoneStreamInternal(streamName, expectedVersion));
-						} catch (Exception ex) {
-							_logger.LogError(ex, "Could not tombstone stream {streamName}", streamName);
-							responseTcs.TrySetException(ex);
-						}
+					break;
+				case WriteMessage.Delete(var streamName, var expectedVersion, var responseTcs):
+					try {
+						responseTcs.TrySetResult(DeleteStreamInternal(writer, streamName, expectedVersion));
+					} catch (Exception ex) {
+						_logger.LogError(ex, "Could not delete stream {streamName}", streamName);
+						responseTcs.TrySetException(ex);
+					}
 
-						break;
-					case WriteMessage.TakeBackup(var backupFile, var responseTcs):
-						try {
-							TakeBackupInternal(backupFile);
-							responseTcs.SetResult();
-						} catch (Exception ex) {
-							_logger.LogError(ex, "Could not take backup to file {backupFile}", backupFile.FullName);
-							responseTcs.SetException(ex);
-						}
+					break;
+				case WriteMessage.Tombstone(var streamName, var expectedVersion, var responseTcs):
+					try {
+						responseTcs.TrySetResult(TombstoneStreamInternal(writer, streamName, expectedVersion));
+					} catch (Exception ex) {
+						_logger.LogError(ex, "Could not tombstone stream {streamName}", streamName);
+						responseTcs.TrySetException(ex);
+					}
 
-						break;
-					case WriteMessage.StopAcceptingWrites(var responseTcs):
-						StopAcceptingWritesInternal();
+					break;
+				case WriteMessage.TakeBackup(var backupFile, var responseTcs):
+					try {
+						TakeBackupInternal(backupFile);
 						responseTcs.SetResult();
-						break;
-					default:
-						throw new InvalidOperationException($"Unknown message type: {message.GetType()}");
-				}
-			} catch (Exception ex) {
-				_logger.LogError(ex, "Error processing write message");
-				throw;
+					} catch (Exception ex) {
+						_logger.LogError(ex, "Could not take backup to file {backupFile}", backupFile.FullName);
+						responseTcs.SetException(ex);
+					}
+
+					break;
+				case WriteMessage.StopAcceptingWrites(var responseTcs):
+					StopAcceptingWritesInternal();
+					responseTcs.SetResult();
+					break;
+				default:
+					throw new InvalidOperationException($"Unknown message type: {message.GetType()}");
 			}
-
-			_activity.Writer.TryWrite(default);
-
-			_writeCompleted.Writer.TryWrite(default);
+		} catch (Exception ex) {
+			_logger.LogError(ex, "Error processing write message");
+			throw;
 		}
 	}
+
+	private void SignalActivity() => _activity.Writer.TryWrite(default);
 
 	private async Task ActivityLoop() {
 		await foreach (var _ in _activity.Reader.ReadAllAsync(_cts.Token)) {
@@ -191,22 +229,8 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 		}
 	}
 
-	private async Task WriteCompletedLoop() {
-		await foreach (var _ in _writeCompleted.Reader.ReadAllAsync(_cts.Token)) {
-			foreach (var subscription in _subscriptions) {
-				try {
-					subscription.Value.Release();
-				} catch (ObjectDisposedException) {
-					_subscriptions.TryRemove(subscription.Key, out var _);
-				} catch (SemaphoreFullException) {
-					// Wake already pending for this subscription.
-				}
-			}
-		}
-	}
-
 	public bool HealthCheck() {
-		using var command = _writeConnection.CreateCommand();
+		using var command = PublicWriter.Connection.CreateCommand();
 		command.CommandText = "SELECT 1";
 
 		try {
@@ -241,11 +265,10 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 	}
 
 	public void Dispose() {
-		_writes.Writer.TryComplete();
-		_writeCompleted.Writer.TryComplete();
-		ReleasePostgresWriterLock();
-		_writeConnection.Close();
-		_writeConnection.Dispose();
+		foreach (var writer in _writers.Values) {
+			writer.Dispose();
+		}
+
 		_postgresDataSource?.Dispose();
 		_cts.Cancel();
 		_cts.Dispose();

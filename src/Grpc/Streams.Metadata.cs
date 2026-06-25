@@ -109,11 +109,11 @@ partial class Streams {
 	}
 
 	private (long position, StreamHeaderCacheEntry header) WriteMetadataEvent(
-		DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition,
+		PartitionWriter writer, DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition,
 		bool bypassStreamHeaderCache = false) {
 		var (metaStreamIdInternal, metaVersion, _, deleted) = bypassStreamHeaderCache
-			? GetOrCreateStreamHeaderFromDb(command, metastream)
-			: GetOrCreateStreamHeader(command, metastream);
+			? GetOrCreateStreamHeaderFromDb(writer, command, metastream)
+			: GetOrCreateStreamHeader(writer, command, metastream);
 
 		var position = lastUsedPosition + 1;
 		var newVersion = metaVersion + 1;

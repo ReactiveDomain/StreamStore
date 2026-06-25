@@ -3,11 +3,17 @@
 // database web DB. This is the artifact under test for the "switch LocalDataStore to the web DB" work.
 // Any fix made here MUST be ported back to the frontend copy (the repos intentionally do not
 // cross-reference). Keep this file byte-identical to the frontend except for this header.
+//
+// INTENTIONAL DIVERGENCE (port back): the optional `partition` constructor parameter installs a
+// PartitionInterceptor so every call on the connection carries the `streamstore-partition` header, binding
+// the connection to a dedicated Postgres schema. A partition-bound frontend connection wires it the same way:
+// pass the ReactiveDomain prefix as `partition`.
 
 using System.Diagnostics;
 using System.Reactive;
 using KurrentDB.Client;
 using Microsoft.Extensions.Logging;
+using PowerModels.Persistence.Grpc;
 using ReactiveDomain;
 using ReactiveDomain.Util;
 using CatchUpSubscriptionSettings = ReactiveDomain.CatchUpSubscriptionSettings;
@@ -32,16 +38,23 @@ internal class ESDBConnectionWrapper(
 	string connectionName,
 	Uri connectionString,
 	string? bearerToken,
-	ILogger logger)
+	ILogger logger,
+	string? partition = null)
 	: IStreamStoreConnection {
-	private readonly KurrentDBClient _client = CreateClient(connectionString);
+	private readonly KurrentDBClient _client = CreateClient(connectionString, partition);
 
-	private static KurrentDBClient CreateClient(Uri connectionString) {
+	private static KurrentDBClient CreateClient(Uri connectionString, string? partition) {
 		var settings = KurrentDBClientSettings.Create(connectionString.ToString());
 		// Large single-transaction appends/reads (e.g. CanHandleLargeNumberOfEventsInOneTransaction at 50k
 		// events) legitimately take many seconds on the shared host; give operations generous bounded headroom
 		// so they don't trip the default operation deadline under load.
 		settings.DefaultDeadline = TimeSpan.FromMinutes(2);
+		// A partition-bound connection stamps the streamstore-partition header on every call, routing all of its
+		// reads/writes to a dedicated Postgres schema.
+		if (partition is not null) {
+			settings.Interceptors = [new PartitionInterceptor(partition)];
+		}
+
 		return new KurrentDBClient(settings);
 	}
 

@@ -33,11 +33,16 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 				NullLogger.Instance);
 		} else if (StorageTarget.Backend == StorageBackend.Postgres) {
 			var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
+			// Optional: run the whole conformance suite bound to a partition. Every conformance stream uses the
+			// "UnitTest" prefix (PrefixedCamelCaseStreamNameBuilder), so STREAMSTORE_TEST_PARTITION=unittest makes
+			// every test route to that dedicated schema; unset leaves it on the default `public` schema.
+			var partition = Environment.GetEnvironmentVariable("STREAMSTORE_TEST_PARTITION");
 			_connection = new ESDBConnectionWrapper(
 				"WebDbFixture",
 				new Uri($"esdb://localhost:{shared.Port}/?tlsVerifyCert=false"),
 				bearerToken: null,
-				NullLogger.Instance);
+				NullLogger.Instance,
+				string.IsNullOrWhiteSpace(partition) ? null : partition);
 		} else {
 			var shared = await SqliteSharedGrpcHost.EnsureStartedAsync();
 			_connection = new ESDBConnectionWrapper(

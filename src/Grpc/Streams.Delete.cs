@@ -8,7 +8,6 @@ namespace PowerModels.Persistence.Grpc;
 partial class Streams {
 	public override async Task<DeleteResp> Delete(DeleteReq request, ServerCallContext context) {
 		var options = request.Options;
-		var streamName = options.StreamIdentifier;
 		var expectedVersion = options.ExpectedStreamRevisionCase switch {
 			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.Revision => Convert.ToInt64(options.Revision),
 			DeleteReq.Types.Options.ExpectedStreamRevisionOneofCase.Any => -2,
@@ -17,15 +16,17 @@ partial class Streams {
 			_ => throw RpcExceptions.InvalidArgument(options.ExpectedStreamRevisionCase)
 		};
 
+		var partition = ResolvePartition(context);
+		var writer = EnsurePartition(partition);
+		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
+
 		var tcs = new TaskCompletionSource<DeleteResp>();
-		await _writes.Writer.WriteAsync(new WriteMessage.Delete(StreamName.Create(streamName.StreamName),
-			expectedVersion, tcs));
+		await writer.Enqueue(new WriteMessage.Delete(streamName, expectedVersion, tcs));
 		return await tcs.Task;
 	}
 
 	public override async Task<TombstoneResp> Tombstone(TombstoneReq request, ServerCallContext context) {
 		var options = request.Options;
-		var streamName = options.StreamIdentifier;
 		var expectedVersion = options.ExpectedStreamRevisionCase switch {
 			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.Revision => Convert.ToInt64(options.Revision),
 			TombstoneReq.Types.Options.ExpectedStreamRevisionOneofCase.Any => -2,
@@ -34,18 +35,21 @@ partial class Streams {
 			_ => throw RpcExceptions.InvalidArgument(options.ExpectedStreamRevisionCase)
 		};
 
+		var partition = ResolvePartition(context);
+		var writer = EnsurePartition(partition);
+		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
+
 		var tcs = new TaskCompletionSource<TombstoneResp>();
-		await _writes.Writer.WriteAsync(new WriteMessage.Tombstone(StreamName.Create(streamName.StreamName),
-			expectedVersion, tcs));
+		await writer.Enqueue(new WriteMessage.Tombstone(streamName, expectedVersion, tcs));
 		return await tcs.Task;
 	}
 
-	private TombstoneResp TombstoneStreamInternal(StreamName streamName, long expectedVersion) {
-		using var transaction = BeginWriteTransaction();
-		using var command = _writeConnection.CreateCommand();
+	private TombstoneResp TombstoneStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion) {
+		using var transaction = writer.BeginWriteTransaction();
+		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
-		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(command, streamName);
+		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
 
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -84,17 +88,17 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		var metastream = MetastreamOf(streamName);
-		GetOrCreateStreamHeader(command, metastream);
+		GetOrCreateStreamHeader(writer, command, metastream);
 		command.CommandText = "UPDATE streams SET deleted = 1 WHERE id = @metaId;";
 		command.AddWithValue("@metaId", metastream.HashedName);
 		command.ExecuteNonQueryLogged(_logger);
 
 		command.Parameters.Clear();
 		transaction.Commit();
-		CommitWritePosition(position);
+		CommitWritePosition(writer, position);
 
-		RemoveStreamHeaderCache(streamName);
-		RemoveStreamHeaderCache(metastream);
+		RemoveStreamHeaderCache(writer, streamName);
+		RemoveStreamHeaderCache(writer, metastream);
 
 		_activity.Writer.TryWrite(default);
 
@@ -103,12 +107,12 @@ partial class Streams {
 		};
 	}
 
-	private DeleteResp DeleteStreamInternal(StreamName streamName, long expectedVersion) {
-		using var transaction = BeginWriteTransaction();
-		using var command = _writeConnection.CreateCommand();
+	private DeleteResp DeleteStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion) {
+		using var transaction = writer.BeginWriteTransaction();
+		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
-		var (_, revision, _, deleted) = GetOrCreateStreamHeaderFromDb(command, streamName);
+		var (_, revision, _, deleted) = GetOrCreateStreamHeaderFromDb(writer, command, streamName);
 
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -135,14 +139,14 @@ partial class Streams {
 		if (revision < 0 && GetStreamVersion(command, metastream) < 0) {
 			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
 		}
-		(var position, var metastreamHeader) = WriteMetadataEvent(command, metastream, BuildSoftDeleteMetadata(),
-			GetLastUsedGlobalPosition(command), bypassStreamHeaderCache: true);
+		(var position, var metastreamHeader) = WriteMetadataEvent(writer, command, metastream, BuildSoftDeleteMetadata(),
+			GetLastUsedGlobalPosition(writer, command), bypassStreamHeaderCache: true);
 
 		transaction.Commit();
-		CommitWritePosition(position);
+		CommitWritePosition(writer, position);
 
-		RemoveStreamHeaderCache(streamName);
-		PutStreamHeaderCache(metastream, metastreamHeader);
+		RemoveStreamHeaderCache(writer, streamName);
+		PutStreamHeaderCache(writer, metastream, metastreamHeader);
 
 		_activity.Writer.TryWrite(default);
 

@@ -55,6 +55,7 @@
 		<InternalsVisibleTo Include="PostgresTests" />
 		<InternalsVisibleTo Include="API.Grpc.Sqlite" />
 		<InternalsVisibleTo Include="API.Grpc.Postgres" />
+		<InternalsVisibleTo Include="Application.Postgres" />
 	</ItemGroup>
 
 </Project>

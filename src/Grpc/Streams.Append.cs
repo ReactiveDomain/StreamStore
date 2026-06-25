@@ -71,24 +71,28 @@ partial class Streams {
 				metadata));
 		}
 
+		var partition = ResolvePartition(context);
+		var writer = EnsurePartition(partition);
+		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
+
 		var tcs = new TaskCompletionSource<AppendResp>();
-		await _writes.Writer.WriteAsync(new WriteMessage.Append(StreamName.Create(options.StreamIdentifier.StreamName),
-			expectedVersion, events, tcs));
+		await writer.Enqueue(new WriteMessage.Append(streamName, expectedVersion, events, tcs));
 		return await tcs.Task;
 	}
 
-	private AppendResp AppendToStreamInternal(StreamName streamName, long expectedVersion,
+	private AppendResp AppendToStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
 		try {
-			return AppendToStreamCore(streamName, expectedVersion, events);
+			return AppendToStreamCore(writer, streamName, expectedVersion, events);
 		} catch (Exception ex) when (IsStreamEventIdConstraintViolation(ex)) {
-			return RetryAppendStrippingIdempotentEvents(streamName, expectedVersion, events);
+			return RetryAppendStrippingIdempotentEvents(writer, streamName, expectedVersion, events);
 		}
 	}
 
-	private AppendResp RetryAppendStrippingIdempotentEvents(StreamName streamName, long expectedVersion,
+	private AppendResp RetryAppendStrippingIdempotentEvents(PartitionWriter writer, StreamName streamName,
+		long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
-		var existing = GetExistingEventIds(streamName);
+		var existing = GetExistingEventIds(writer, streamName);
 
 		var firstNew = 0;
 		while (firstNew < events.Count && existing.Contains(events[firstNew].eventId.ToGuid())) {
@@ -98,15 +102,15 @@ partial class Streams {
 		var newEvents = events.GetRange(firstNew, events.Count - firstNew);
 
 		if (newEvents.Any(e => existing.Contains(e.eventId.ToGuid()))) {
-			using var command = _writeConnection.CreateCommand();
+			using var command = writer.Connection.CreateCommand();
 			return BuildWrongExpectedVersionResponse(expectedVersion, GetStreamVersion(command, streamName));
 		}
 
-		return AppendToStreamCore(streamName, -2 /* Any */, newEvents);
+		return AppendToStreamCore(writer, streamName, -2 /* Any */, newEvents);
 	}
 
-	private HashSet<Guid> GetExistingEventIds(StreamName streamName) {
-		using var command = _writeConnection.CreateCommand();
+	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName) {
+		using var command = writer.Connection.CreateCommand();
 		command.CommandText =
 			"""
 			SELECT m.event_id
@@ -162,15 +166,15 @@ partial class Streams {
 	// DB-only header lookup; does not read or write the in-memory cache. Used inside uncommitted
 	// host-side writes where callers publish cache entries explicitly after commit.
 	private (long id, long version, long position, bool deleted)
-		GetOrCreateStreamHeaderFromDb(DbCommand command, StreamName streamName) =>
-		LoadStreamHeaderFromDb(command, streamName);
+		GetOrCreateStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) =>
+		LoadStreamHeaderFromDb(writer, command, streamName);
 
 	// Read-through cache: the single write loop is the only mutator, so a cached header is authoritative.
 	// Serve it on a hit and touch the DB only on a miss. Position is never cached — it always reflects the
 	// latest committed global position. batchOverlay supplies in-flight headers for streams touched earlier
 	// in the same append batch and takes priority over the persistent cache.
 	private (long id, long version, long position, bool deleted)
-		GetOrCreateStreamHeader(DbCommand command, StreamName streamName,
+		GetOrCreateStreamHeader(PartitionWriter writer, DbCommand command, StreamName streamName,
 			Dictionary<string, StreamHeaderCacheEntry>? batchOverlay = null) {
 		if (batchOverlay?.TryGetValue(streamName.HashedName, out var overlay) == true) {
 			// Position is meaningless for an in-flight batch stream (the batch tracks its own running
@@ -179,22 +183,22 @@ partial class Streams {
 			return (overlay.IdInternal, overlay.Version, 0L, overlay.Deleted);
 		}
 
-		if (_streamHeaderCache.TryGetValue(streamName.HashedName, out var cached)) {
-			return (cached.IdInternal, cached.Version, CurrentGlobalPosition(command), cached.Deleted);
+		if (writer.TryGetHeader(streamName.HashedName, out var cached)) {
+			return (cached.IdInternal, cached.Version, CurrentGlobalPosition(writer, command), cached.Deleted);
 		}
 
-		var (idInternal, version, position, deleted) = LoadStreamHeaderFromDb(command, streamName);
-		PutStreamHeaderCache(streamName, idInternal, version, deleted);
+		var (idInternal, version, position, deleted) = LoadStreamHeaderFromDb(writer, command, streamName);
+		PutStreamHeaderCache(writer, streamName, idInternal, version, deleted);
 		return (idInternal, version, position, deleted);
 	}
 
-	private long CurrentGlobalPosition(DbCommand command) =>
-		_backend == StorageBackend.Postgres ? _nextPosition : ReadGlobalMaxPosition(command);
+	private long CurrentGlobalPosition(PartitionWriter writer, DbCommand command) =>
+		_backend == StorageBackend.Postgres ? writer.NextPosition : ReadGlobalMaxPosition(command);
 
 	private (long id, long version, long position, bool deleted)
-		LoadStreamHeaderFromDb(DbCommand command, StreamName streamName) {
+		LoadStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) {
 		var position = _backend == StorageBackend.Postgres
-			? _nextPosition
+			? writer.NextPosition
 			: ReadGlobalMaxPosition(command);
 
 		command.Parameters.Clear();

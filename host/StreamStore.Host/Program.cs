@@ -10,6 +10,8 @@ using PowerModels.Persistence.Grpc;
 // Env:
 //   PORT                       listen port (default 8080)
 //   STREAMSTORE_PG_CONNECTION  if set -> Postgres backend; otherwise SQLite
+//   STREAMSTORE_PG_SCHEMAS     comma-separated ReactiveDomain prefixes to map to dedicated schemas (Postgres
+//                              partitioning). Empty/unset -> everything in the default `public` schema.
 //   DATA_DIR                   SQLite data directory (default /data)
 //   MAX_APPEND_SIZE            max append bytes (default 16 MiB, the product default)
 
@@ -28,7 +30,9 @@ var maxAppend = int.Parse(Environment.GetEnvironmentVariable("MAX_APPEND_SIZE")
 var pg = Environment.GetEnvironmentVariable("STREAMSTORE_PG_CONNECTION");
 StorageOptions storage;
 if (!string.IsNullOrWhiteSpace(pg)) {
-	storage = StorageOptions.ForPostgres(pg);
+	var schemaPrefixes = (Environment.GetEnvironmentVariable("STREAMSTORE_PG_SCHEMAS") ?? "")
+		.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+	storage = StorageOptions.ForPostgres(pg, schemaPrefixes);
 } else {
 	var dataDir = Environment.GetEnvironmentVariable("DATA_DIR") ?? "/data";
 	Directory.CreateDirectory(dataDir);

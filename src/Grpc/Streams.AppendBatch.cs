@@ -31,14 +31,14 @@ partial class Streams {
 		public required Dictionary<string, StreamHeaderCacheEntry> UpdatedHeaders { get; init; }
 	}
 
-	private AppendResp AppendToStreamCore(StreamName streamName, long expectedVersion,
+	private AppendResp AppendToStreamCore(PartitionWriter writer, StreamName streamName, long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
 		using var streamScope = _logger.BeginScope(new { streamName, expectedVersion });
 
 		if (events.Count == 0) {
-			using var emptyCommand = _writeConnection.CreateCommand();
+			using var emptyCommand = writer.Connection.CreateCommand();
 			var (_, emptyRevision, emptyPosition, emptyDeleted) =
-				GetOrCreateStreamHeader(emptyCommand, streamName);
+				GetOrCreateStreamHeader(writer, emptyCommand, streamName);
 			if (emptyDeleted) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
@@ -54,13 +54,13 @@ partial class Streams {
 			};
 		}
 
-		using var transaction = BeginWriteTransaction();
-		using var command = _writeConnection.CreateCommand();
+		using var transaction = writer.BeginWriteTransaction();
+		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
-		var cacheSnapshot = SnapshotStreamHeaderCache();
+		var cacheSnapshot = SnapshotStreamHeaderCache(writer);
 		try {
-			var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(command, streamName);
+			var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
 
 			if (deleted) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -84,22 +84,22 @@ partial class Streams {
 				// The header may have been served from the in-memory cache. Before returning a conflict to
 				// the client, reconcile against authoritative DB state so a stale cache entry can't produce a
 				// spurious WrongExpectedVersion (or hide a tombstone).
-				(streamIdInternal, revision, position, deleted) = LoadStreamHeaderFromDb(command, streamName);
-				PutStreamHeaderCache(streamName, streamIdInternal, revision, deleted);
+				(streamIdInternal, revision, position, deleted) = LoadStreamHeaderFromDb(writer, command, streamName);
+				PutStreamHeaderCache(writer, streamName, streamIdInternal, revision, deleted);
 
 				if (deleted) {
 					throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 				}
 
 				if (!VersionSatisfied(revision)) {
-					RestoreStreamHeaderCache(cacheSnapshot);
+					RestoreStreamHeaderCache(writer, cacheSnapshot);
 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
 				}
 			}
 
 			var revisionBeforeAppend = revision;
 
-			var plan = BuildAppendBatchPlan(command, streamName, streamIdInternal, revision, position, events);
+			var plan = BuildAppendBatchPlan(writer, command, streamName, streamIdInternal, revision, position, events);
 
 			if (_backend == StorageBackend.Postgres) {
 				ExecutePostgresAppendBatch(command, plan);
@@ -117,7 +117,7 @@ partial class Streams {
 			if (softDeletedStream) {
 				var metastream = MetastreamOf(streamName);
 				var existingMeta = GetLatestMetadataJson(command, streamName);
-				(position, var metastreamHeader) = WriteMetadataEvent(command, metastream,
+				(position, var metastreamHeader) = WriteMetadataEvent(writer, command, metastream,
 					WithTruncateBefore(existingMeta, revisionBeforeAppend + 1), position,
 					bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[metastream.HashedName] = metastreamHeader;
@@ -125,17 +125,17 @@ partial class Streams {
 				var originalStream = OriginalStreamOf(streamName);
 				var recreateFrom = GetStreamVersion(command, originalStream) + 1;
 				var existingMeta = GetLatestMetadataJson(command, originalStream);
-				(position, var metastreamHeader) = WriteMetadataEvent(command, streamName,
+				(position, var metastreamHeader) = WriteMetadataEvent(writer, command, streamName,
 					WithTruncateBefore(existingMeta, recreateFrom), position, bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
 			}
 
 			transaction.Commit();
-			CommitWritePosition(position);
+			CommitWritePosition(writer, position);
 
-			RestoreStreamHeaderCache(cacheSnapshot);
+			RestoreStreamHeaderCache(writer, cacheSnapshot);
 			foreach (var (hashed, entry) in plan.UpdatedHeaders) {
-				_streamHeaderCache[hashed] = entry;
+				writer.PutHeader(hashed, entry);
 			}
 
 			return new AppendResp {
@@ -148,12 +148,13 @@ partial class Streams {
 				}
 			};
 		} catch {
-			RestoreStreamHeaderCache(cacheSnapshot);
+			RestoreStreamHeaderCache(writer, cacheSnapshot);
 			throw;
 		}
 	}
 
 	private AppendBatchPlan BuildAppendBatchPlan(
+		PartitionWriter writer,
 		DbCommand command,
 		StreamName streamName,
 		long streamIdInternal,
@@ -185,7 +186,7 @@ partial class Streams {
 		if (writeCategoryLink) {
 			categoryByteString.Span.CopyTo(categoryMessageBytes);
 			(categoryStreamIdInternal, categoryVersion, _, _) =
-				GetOrCreateStreamHeader(command, categoryStreamName, batchOverlay);
+				GetOrCreateStreamHeader(writer, command, categoryStreamName, batchOverlay);
 		}
 
 		try {
@@ -218,7 +219,7 @@ partial class Streams {
 					}
 
 					var (eventTypeStreamIdInternal, eventTypeVersionInternal, _, _) =
-						GetOrCreateStreamHeader(command, eventTypeStreamName, batchOverlay);
+						GetOrCreateStreamHeader(writer, command, eventTypeStreamName, batchOverlay);
 
 					var createdUtc = _systemClock.UtcNow.ToString("O");
 					var userRevision = ++revision;

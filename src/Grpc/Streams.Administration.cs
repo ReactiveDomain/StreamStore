@@ -14,7 +14,7 @@ partial class Streams {
 		}
 
 		var tcs = new TaskCompletionSource();
-		await _writes.Writer.WriteAsync(new WriteMessage.TakeBackup(backupFile, tcs), cancellationToken);
+		await PublicWriter.Enqueue(new WriteMessage.TakeBackup(backupFile, tcs));
 		await tcs.Task;
 	}
 
@@ -23,7 +23,7 @@ partial class Streams {
 			throw new InvalidOperationException("TakeBackup is only supported on SQLite.");
 		}
 
-		var sqliteWriteConnection = (SqliteConnection)_writeConnection;
+		var sqliteWriteConnection = (SqliteConnection)PublicWriter.Connection;
 		var reopened = sqliteWriteConnection.State == ConnectionState.Closed;
 		var source = reopened
 			? new SqliteConnection(sqliteWriteConnection.ConnectionString)
@@ -49,9 +49,14 @@ partial class Streams {
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
 		var tcs = new TaskCompletionSource();
-		await _writes.Writer.WriteAsync(new WriteMessage.StopAcceptingWrites(tcs), cancellationToken);
+		await PublicWriter.Enqueue(new WriteMessage.StopAcceptingWrites(tcs));
 		await tcs.Task;
 	}
 
-	private void StopAcceptingWritesInternal() => _writeConnection.Close();
+	// Closes every partition's write connection so all subsequent appends fail (used to simulate a stopped node).
+	private void StopAcceptingWritesInternal() {
+		foreach (var writer in _writers.Values) {
+			writer.Connection.Close();
+		}
+	}
 }

@@ -221,4 +221,9 @@ public static class RpcExceptions {
 
 	public static RpcException InvalidPositionException() =>
 		new(new Status(StatusCode.InvalidArgument, $"Trying to read from an invalid position."));
+
+	public static RpcException UnknownPartitionPrefix(string prefix, string streamName) =>
+		new(new Status(StatusCode.FailedPrecondition,
+			$"Stream '{streamName}' has partition prefix '{prefix}' which is not a configured schema. " +
+			"Add it to the Postgres schema allow-list or remove the prefix."));
 }

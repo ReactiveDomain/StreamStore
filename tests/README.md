@@ -140,6 +140,32 @@ dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter=
 | After changing large-volume RD tests | `… /p:VSTestTestCaseFilter="Category=LongRunning"` |
 | After changing server restart/limits | `… /p:VSTestTestCaseFilter="Category=PrivateServer"` |
 
+## Postgres schema partitioning
+
+The Postgres backend can route each request to a dedicated schema by the **`streamstore-partition` gRPC header** (set
+per connection by `PartitionInterceptor`; one connection = one partition). No header → the default `public` schema; a
+valid new partition is **auto-created** on first use; an invalid identifier is rejected (`InvalidArgument`). Each
+partition is a self-contained, isolated StreamStore — its own `streams`/`messages` tables, position sequence,
+`$ce-`/`$et-`/`$all` indexes, and its own **parallel writer** (writers for different schemas commit concurrently).
+
+- Inside a schema, names are stored **prefix-free** (`order-{id}`, `$ce-order`) and reconstructed for the client
+  (`tenanta.order-{id}`), so a shard's `$et`/`$all`/categories are fully addressable. The contract: a partition-bound
+  connection must send names prefixed with its partition (which ReactiveDomain's `PrefixedCamelCaseStreamNameBuilder`
+  does when `prefix == partition`).
+- The feature is **inert by default**: with no header the server stays on `public`, identical to the single-schema
+  backend — so the conformance suites are unaffected. SQLite ignores the header.
+- Tests:
+  - gRPC-level partition mechanics → `Application/Postgres/postgres_schema_partitioning.cs` and
+    `partition_prefix_resolver.cs` (normalize/denormalize units).
+  - Full ReactiveDomain stack through a partition → `API/ReactiveDomain.Postgres/postgres_partition_round_trip.cs`.
+  - **Whole RD conformance suite, both ways:** the suite runs against `public` by default, and against a dedicated
+    schema when `STREAMSTORE_TEST_PARTITION=unittest` is set (every conformance stream uses the `UnitTest` prefix, so
+    it routes cleanly). Both runs are green — literal public/partition parity:
+    ```
+    dotnet test tests/API/ReactiveDomain.Postgres                              # public
+    STREAMSTORE_TEST_PARTITION=unittest dotnet test tests/API/ReactiveDomain.Postgres   # partition
+    ```
+
 ## Adding tests
 
 - **Behavior that must hold on every backend** → `API/Grpc` or `API/ReactiveDomain` (runs in both Sqlite and Postgres shells).

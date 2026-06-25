@@ -3,11 +3,14 @@ using System.Net.Sockets;
 using KurrentDB.Client;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using PowerModels.Persistence.Grpc;
 
 namespace PowerModels.Persistence;
 
 internal static class PostgresTestClient {
-	public static async Task<KurrentDBClient> CreateAsync(Grpc.Streams streams) {
+	// When partition is supplied the client stamps the `streamstore-partition` header on every call (as a real
+	// partition-bound ReactiveDomain connection would), so the server routes to that schema.
+	public static async Task<KurrentDBClient> CreateAsync(Grpc.Streams streams, string? partition = null) {
 		var port = GetFreePort();
 		var builder = WebApplication.CreateBuilder();
 		builder.Logging.ClearProviders();
@@ -23,8 +26,12 @@ internal static class PostgresTestClient {
 		app.MapGrpcService<Grpc.Streams>();
 		await app.StartAsync();
 
-		return new KurrentDBClient(KurrentDBClientSettings.Create(
-			$"esdb://localhost:{port}/?tlsVerifyCert=false"));
+		var settings = KurrentDBClientSettings.Create($"esdb://localhost:{port}/?tlsVerifyCert=false");
+		if (partition is not null) {
+			settings.Interceptors = [new PartitionInterceptor(partition)];
+		}
+
+		return new KurrentDBClient(settings);
 	}
 
 	private static int GetFreePort() {

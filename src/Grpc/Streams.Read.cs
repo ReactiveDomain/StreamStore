@@ -48,8 +48,11 @@ partial class Streams {
 			throw RpcExceptions.RequiredArgument(nameof(uuidOption), uuidOption);
 		}
 
+		var partition = ResolvePartition(context);
+		EnsurePartition(partition);
+
 		await foreach (var readResponse in Enumerate(streamOptionsCase, countOptionsCase, readDirection,
-						   filterOptionsCase, options, context.CancellationToken)) {
+						   filterOptionsCase, options, partition, context.CancellationToken)) {
 			await responseStream.WriteAsync(readResponse, context.CancellationToken);
 		}
 	}
@@ -67,7 +70,7 @@ partial class Streams {
 	private async IAsyncEnumerable<ReadResp> Enumerate(StreamOptionOneofCase streamOptionsCase,
 		CountOptionOneofCase countOptionsCase, ReadDirection readDirection,
 		FilterOptionOneofCase filterOptionsCase,
-		ReadReq.Types.Options options, [EnumeratorCancellation] CancellationToken ct) {
+		ReadReq.Types.Options options, string partition, [EnumeratorCancellation] CancellationToken ct) {
 		// Subscriptions manage their own connection lifecycle (and must not pin an idle pooled
 		// connection while parked between catch-up cycles). Only stateless reads use this shared one.
 		var isSubscription = countOptionsCase == CountOptionOneofCase.Subscription;
@@ -86,7 +89,8 @@ partial class Streams {
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
 				}, (long)options.Count, compatibility, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				partition, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadStreamBackwards(
 				command!,
 				options.Stream.StreamIdentifier,
@@ -95,7 +99,8 @@ partial class Streams {
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
 				}, (long)options.Count, compatibility, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadAllForwards(
 				command!,
 				options.All.AllOptionCase switch {
@@ -103,7 +108,8 @@ partial class Streams {
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
 				}, (long)options.Count, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadAllBackwards(
 				command!,
 				options.All.AllOptionCase switch {
@@ -111,7 +117,8 @@ partial class Streams {
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
 				}, (long)options.Count, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null, ct),
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				partition, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Subscription, ReadDirection.Forwards) =>
 				SubscribeToStream(options.Stream.StreamIdentifier,
 					options.Stream.RevisionOptionCase switch {
@@ -120,14 +127,15 @@ partial class Streams {
 						_ => 0
 					}, resolveLinks,
 					filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
-					ct),
+					partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Subscription, ReadDirection.Forwards) => SubscribeToAll(
 				options.All.AllOptionCase switch {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition + 1,
 					_ => 0
 				}, resolveLinks, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? options.Filter.CheckpointIntervalMultiplier : 0, ct),
+				filterOptionsCase == FilterOptionOneofCase.Filter ? options.Filter.CheckpointIntervalMultiplier : 0,
+				partition, ct),
 			_ => throw RpcExceptions.InvalidCombination((streamOptionsCase, countOptionsCase, readDirection,
 				filterOptionsCase))
 		};
@@ -187,15 +195,18 @@ partial class Streams {
 	private static byte[] ReadEventId(DbDataReader reader, int ordinal) =>
 		(byte[])reader.GetValue(ordinal);
 
-	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData) {
+	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData, string partition) {
 		var text = Encoding.UTF8.GetString(linkData);
 		var at = text.IndexOf('@');
 		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var eventNumber)) {
 			return null;
 		}
 
+		// The link payload stores the in-schema (prefix-stripped) name; look it up as-is, re-add the prefix for
+		// the client-facing StreamIdentifier.
 		var targetOriginalName = text[(at + 1)..];
 		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
+		var clientName = DenormalizeForClient(targetOriginalName, partition);
 
 		if (IsStreamDeleted(command, targetName)) {
 			return null;
@@ -225,7 +236,7 @@ partial class Streams {
 		}
 
 		return (
-			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(targetOriginalName) },
+			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(clientName) },
 			Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
 			(ulong)reader.GetInt64(1),
 			(ulong)reader.GetInt64(2),
@@ -299,15 +310,19 @@ partial class Streams {
 
 	private async IAsyncEnumerable<ReadResp> ReadStreamForwards(DbCommand command,
 		StreamIdentifier streamIdentifier, long start,
-		long count, long compatibility, bool resolveLinks, IEventFilter? filter,
+		long count, long compatibility, bool resolveLinks, IEventFilter? filter, string partition,
 		[EnumeratorCancellation] CancellationToken ct) {
-		var streamName = StreamName.Create(streamIdentifier.StreamName);
+		var streamName = NormalizeRequestStream(streamIdentifier, partition);
+		SetSearchPath(command.Connection!, partition);
 
 		using var transaction = BeginReadTransaction(command.Connection!);
 		command.Transaction = transaction;
 
 		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
 		using var resolveCommand = resolveConnection?.CreateCommand();
+		if (resolveConnection is not null) {
+			SetSearchPath(resolveConnection, partition);
+		}
 
 		if (IsStreamDeleted(command, streamName)) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -362,7 +377,7 @@ partial class Streams {
 				(byte[])reader.GetValue(7));
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -375,15 +390,19 @@ partial class Streams {
 
 	private async IAsyncEnumerable<ReadResp> ReadStreamBackwards(DbCommand command,
 		StreamIdentifier streamIdentifier, long start,
-		long count, long compatibility, bool resolveLinks, IEventFilter? filter,
+		long count, long compatibility, bool resolveLinks, IEventFilter? filter, string partition,
 		[EnumeratorCancellation] CancellationToken ct) {
-		var streamName = StreamName.Create(streamIdentifier.StreamName);
+		var streamName = NormalizeRequestStream(streamIdentifier, partition);
+		SetSearchPath(command.Connection!, partition);
 
 		using var transaction = BeginReadTransaction(command.Connection!);
 		command.Transaction = transaction;
 
 		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
 		using var resolveCommand = resolveConnection?.CreateCommand();
+		if (resolveConnection is not null) {
+			SetSearchPath(resolveConnection, partition);
+		}
 
 		if (IsStreamDeleted(command, streamName)) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -433,7 +452,7 @@ partial class Streams {
 				(byte[])reader.GetValue(7));
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -445,12 +464,18 @@ partial class Streams {
 	}
 
 	private async IAsyncEnumerable<ReadResp> ReadAllForwards(DbCommand command, long start, long count,
-		bool resolveLinks, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		bool resolveLinks, IEventFilter? filter, string partition, [EnumeratorCancellation] CancellationToken ct) {
+		// $all is per-shard; it is scoped to the request's partition (public when no header is present).
+		SetSearchPath(command.Connection!, partition);
+
 		using var transaction = BeginReadTransaction(command.Connection!);
 		command.Transaction = transaction;
 
 		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
 		using var resolveCommand = resolveConnection?.CreateCommand();
+		if (resolveConnection is not null) {
+			SetSearchPath(resolveConnection, partition);
+		}
 
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
@@ -471,7 +496,7 @@ partial class Streams {
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			RecordedEvent re = (
-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(reader.GetString(0)) },
+				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
 				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
 				(ulong)reader.GetInt64(2),
 				(ulong)reader.GetInt64(3),
@@ -482,7 +507,7 @@ partial class Streams {
 				(byte[])reader.GetValue(8));
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -490,12 +515,18 @@ partial class Streams {
 	}
 
 	private async IAsyncEnumerable<ReadResp> ReadAllBackwards(DbCommand command, long start, long count,
-		bool resolveLinks, IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		bool resolveLinks, IEventFilter? filter, string partition, [EnumeratorCancellation] CancellationToken ct) {
+		// $all is per-shard; it is scoped to the request's partition (public when no header is present).
+		SetSearchPath(command.Connection!, partition);
+
 		using var transaction = BeginReadTransaction(command.Connection!);
 		command.Transaction = transaction;
 
 		using var resolveConnection = resolveLinks ? _readConnectionFactory() : null;
 		using var resolveCommand = resolveConnection?.CreateCommand();
+		if (resolveConnection is not null) {
+			SetSearchPath(resolveConnection, partition);
+		}
 
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
@@ -516,7 +547,7 @@ partial class Streams {
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			RecordedEvent re = (
-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(reader.GetString(0)) },
+				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
 				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
 				(ulong)reader.GetInt64(2),
 				(ulong)reader.GetInt64(3),
@@ -527,32 +558,33 @@ partial class Streams {
 				(byte[])reader.GetValue(8));
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data), re)
+				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
 		}
 	}
 
-	private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _subscriptions = [];
-
 	private async IAsyncEnumerable<ReadResp> SubscribeToStream(StreamIdentifier streamIdentifier,
 		long start, bool resolveLinks,
-		IEventFilter? filter, [EnumeratorCancellation] CancellationToken ct) {
+		IEventFilter? filter, string partition, [EnumeratorCancellation] CancellationToken ct) {
 		var caughtUp = false;
 
 		var subscriptionId = Guid.NewGuid();
 		using var scope = _logger.BeginScope("SubscriptionId: {SubscriptionId}", subscriptionId);
 
+		var subscriptions = EnsurePartition(partition).Subscriptions;
 		using var semaphore = new SemaphoreSlim(0);
-		_subscriptions.TryAdd(subscriptionId, semaphore);
+		subscriptions.TryAdd(subscriptionId, semaphore);
 
 		try {
 			if (start == -1) {
+				var lookupName = NormalizeRequestStream(streamIdentifier, partition);
 				using var connection = _readConnectionFactory();
+				SetSearchPath(connection, partition);
 				using var command = connection.CreateCommand();
 				command.CommandText = "SELECT version FROM streams WHERE id = @id;";
-				command.AddWithValue("@id", StreamName.Create(streamIdentifier.StreamName).HashedName);
+				command.AddWithValue("@id", lookupName.HashedName);
 
 				start = command.ExecuteScalarLogged(_logger) switch {
 					long l => l + 1,
@@ -580,7 +612,7 @@ partial class Streams {
 							using var connection = _readConnectionFactory();
 							using var command = connection.CreateCommand();
 							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-											   long.MaxValue, 0, resolveLinks, filter, ct)) {
+											   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
 								if (ct.IsCancellationRequested) {
 									yield break;
 								}
@@ -592,7 +624,7 @@ partial class Streams {
 						} else {
 							using var command = cycleConnection!.CreateCommand();
 							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-											   long.MaxValue, 0, resolveLinks, filter, ct)) {
+											   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
 								if (ct.IsCancellationRequested) {
 									yield break;
 								}
@@ -623,7 +655,7 @@ partial class Streams {
 				await semaphore.WaitAsync(ct);
 			}
 		} finally {
-			_subscriptions.TryRemove(subscriptionId, out _);
+			subscriptions.TryRemove(subscriptionId, out _);
 		}
 	}
 
@@ -640,18 +672,21 @@ partial class Streams {
 		}
 	}
 
-	private long GetMaxLogPosition(DbCommand? command = null) {
+	// Used by the $all subscription, scoped to the subscription's partition.
+	private long GetMaxLogPosition(string partition, DbCommand? command = null) {
 		if (command is not null) {
 			return ReadGlobalMaxPosition(command);
 		}
 
 		using var connection = _readConnectionFactory();
+		SetSearchPath(connection, partition);
 		using var localCommand = connection.CreateCommand();
 		return ReadGlobalMaxPosition(localCommand);
 	}
 
 	private async IAsyncEnumerable<ReadResp> SubscribeToAll(long start, bool resolveLinks,
-		IEventFilter? filter, uint checkpointInterval, [EnumeratorCancellation] CancellationToken ct) {
+		IEventFilter? filter, uint checkpointInterval, string partition,
+		[EnumeratorCancellation] CancellationToken ct) {
 		var caughtUp = false;
 		var emitCheckpoints = filter is not null && checkpointInterval > 0;
 		long lastCheckpointPosition = -1;
@@ -659,12 +694,13 @@ partial class Streams {
 		var subscriptionId = Guid.NewGuid();
 		using var scope = _logger.BeginScope("SubscriptionId: {SubscriptionId}", subscriptionId);
 
+		var subscriptions = EnsurePartition(partition).Subscriptions;
 		using var waitHandle = new SemaphoreSlim(0);
-		_subscriptions.TryAdd(subscriptionId, waitHandle);
+		subscriptions.TryAdd(subscriptionId, waitHandle);
 
 		try {
 			if (start == -1) {
-				start = GetMaxLogPosition() + 1;
+				start = GetMaxLogPosition(partition) + 1;
 			}
 
 			if (_logger.IsEnabled(LogLevel.Trace)) {
@@ -686,7 +722,7 @@ partial class Streams {
 							using var connection = _readConnectionFactory();
 							using var command = connection.CreateCommand();
 							await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
-											   filter, ct)) {
+											   filter, partition, ct)) {
 								if (ct.IsCancellationRequested) {
 									yield break;
 								}
@@ -701,7 +737,7 @@ partial class Streams {
 						} else {
 							using var command = cycleConnection!.CreateCommand();
 							await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,
-											   filter, ct)) {
+											   filter, partition, ct)) {
 								if (ct.IsCancellationRequested) {
 									yield break;
 								}
@@ -721,7 +757,7 @@ partial class Streams {
 					} while (deliveredAny);
 
 					if (emitCheckpoints) {
-						var scannedPosition = GetMaxLogPosition();
+						var scannedPosition = GetMaxLogPosition(partition);
 						if (scannedPosition > lastCheckpointPosition) {
 							lastCheckpointPosition = scannedPosition;
 							yield return new ReadResp {
@@ -748,7 +784,7 @@ partial class Streams {
 				await waitHandle.WaitAsync(ct);
 			}
 		} finally {
-			_subscriptions.TryRemove(subscriptionId, out _);
+			subscriptions.TryRemove(subscriptionId, out _);
 		}
 	}
 }
