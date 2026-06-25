@@ -1,0 +1,1889 @@
+diff --git a/EVALUATION.md b/EVALUATION.md
+index 867f823..3763586 100644
+--- a/EVALUATION.md
++++ b/EVALUATION.md
+@@ -74,7 +74,11 @@ tests adapted to filter them out via `AsResolvedTestEvents()`).
+ - `WriteCompletedLoop` catches `SemaphoreFullException`, but the subscription semaphores are `new SemaphoreSlim(0)`
+   with no max count, so `Release()` can never throw it — dead catch (and the count can grow unbounded under a
+   burst while parked; harmless but noteworthy).
+-- `ResolveLink` issues one query per link row (N+1) on link-heavy reads. Acceptable at current scale.
++- ~~`ResolveLink` issues one query per link row (N+1) on link-heavy reads.~~ Fixed: `$ce`/`$et` (and all
++  link-resolving reads) now resolve a whole page in a single self-join on `messages.link_target_position`,
++  filtered by the target stream's materialized visibility floor. `ResolveLink` remains only as a fallback for
++  link rows with no materialized pointer (legacy/user-authored links). See
++  `docs/projection-read-optimization-plan.md`.
+ - Leftover `// TODO: JPB use request id?` for correlation id in `Append`.
+ 
+ ## 2) Test coverage
+diff --git a/docs/projection-read-optimization-plan.md b/docs/projection-read-optimization-plan.md
+new file mode 100644
+index 0000000..cfe5157
+--- /dev/null
++++ b/docs/projection-read-optimization-plan.md
+@@ -0,0 +1,205 @@
++# Projection Read Optimization Plan — FK self-join + materialized visibility
++
++## Problem
++
++Reading link-heavy streams (`$ce-*`, `$et-*`) resolves each link with a separate round
++trip. `ResolveLink` (`src/Grpc/Streams.Read.cs:198`) issues ~4 queries per link
++(`IsStreamDeleted`, `GetStreamVersion`, `GetReadVisibility`→metadata, event fetch), so a
++page of N links costs `1 + 4N` round trips. The page read itself is fine — it is backed by
++`UNIQUE (stream_id_internal, stream_version)`. The entire cost is per-link resolution.
++
++## Goal
++
++Resolve a whole page of links in **one query**, preserving today's visibility semantics
++(hard delete, soft delete, explicit `truncateBefore`, `maxCount`) and without duplicating
++event payloads. `$maxAge` is stored but **not enforced on the read path today**
++(`GetReadVisibility`, `Streams.Metadata.cs:76` reads only `truncateBefore`/`maxCount`), so it
++stays out of scope — which is what makes a static, materialized model fully correct.
++
++## Mechanism
++
++1. **`link_target_position`** — a new nullable `bigint` column on `messages`. For every
++   system-generated link row (`$ce`/`$et`) we already know the target event's `position` at
++   append time (`userPosition`); store it. Resolution becomes a self-join on the `messages`
++   primary key (`t.position = l.link_target_position`) — the most efficient join either engine
++   has.
++
++2. **Materialized visibility on the `streams` row** (this is the "deleted flag", generalized).
++   The visibility floor of any stream is a pure function of columns on its `streams` row:
++
++   ```
++   floor(s) = GREATEST(
++       COALESCE(s.truncate_before, 0),
++       CASE WHEN s.max_count > 0 THEN s.version - s.max_count + 1 ELSE 0 END)
++   ```
++
++   - `s.version` is already maintained on every append.
++   - `s.max_count` column already exists (`Streams.Storage.cs:59,105`) — start populating it.
++   - `s.truncate_before` is the one new `streams` column.
++   - `s.deleted` already exists for hard delete/tombstone.
++
++   Because `version`/`max_count` are already on the row, the `maxCount` floor needs **no extra
++   per-append work** — it is computed inline at read time. `truncate_before`/`max_count` only
++   change when stream metadata is written (rare). This is strictly cheaper than a per-message
++   `hidden` flag (no bulk updates on delete/truncate, no eviction flips on append).
++
++3. **Single-query resolution.** A `$ce`/`$et` page read self-joins target rows and filters by
++   the target stream's materialized floor:
++
++   ```sql
++   SELECT t.event_id, t.stream_version, t.position, t.type, t.content_type,
++          t.created_utc, t.data, t.metadata,
++          l.stream_version AS link_version, l.position AS link_position
++   FROM messages l
++   JOIN messages t  ON t.position = l.link_target_position
++   JOIN streams  ts ON ts.id_internal = t.stream_id_internal
++   WHERE l.stream_id_internal = @ceInternal
++     AND l.stream_version >= @start
++     AND ts.deleted = 0
++     AND t.stream_version >= GREATEST(
++           COALESCE(ts.truncate_before, 0),
++           CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)
++   ORDER BY l.stream_version
++   LIMIT @count;
++   ```
++
++   No `IN`-list, no per-stream metadata fetch — the wide-`$et` weak spot disappears entirely.
++
++## Schema changes (`Streams.Storage.cs`)
++
++SQLite (`CreateSqliteSchema`, ~line 51) and Postgres (`ProvisionPostgresSchema`, ~line 97):
++
++- `messages`: add `link_target_position bigint NULL` (`integer` on SQLite).
++- `streams`: add `truncate_before bigint NULL`. (`max_count` already present.)
++- For existing databases, add idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` steps
++  (SQLite: guard with a `pragma_table_info` check since it lacks `IF NOT EXISTS` on columns).
++- No new index is required for the read path (joins hit primary keys). Add
++  `ix_messages_link_target_position` only if reverse lookups are later needed.
++
++## Write-path changes
++
++### A. Append — carry the target position into link rows
++`Streams.AppendBatch.cs`:
++- Add `List<long?> LinkTargetPositions` to `AppendBatchPlan` and a parameter to `AddRow`
++  (`:306`). Data/user rows pass `null`; the `$et` link (`:235`) and `$ce` link (`:249`) pass
++  `userPosition`.
++- Postgres: extend `streamstore_append_batch` (`Streams.Storage.cs:130`) with a
++  `link_target_position bigint[]` argument, add it to the `unnest`/`INSERT`, and add the
++  matching `NpgsqlParameter` in `ExecutePostgresAppendBatch` (`:323`). **CREATE OR REPLACE of
++  the function ships automatically on provision** — but the new column must exist first.
++- SQLite: add the column to the `INSERT` column list and per-row `VALUES` in
++  `ExecuteSqliteAppendBatch` (`:389`).
++
++### B. Maintain `truncate_before` / `max_count` on metadata writes
++Stream metadata is written as a normal append to the metastream (`$$stream`). Hook the point
++where a metastream append commits and mirror parsed values onto the **original** stream's row:
++
++- In the append path, when `IsMetastream(streamName)`, parse `$maxCount` / `$truncateBefore`
++  from the just-written metadata JSON and
++  `UPDATE streams SET max_count = @mc, truncate_before = @tb WHERE id = @originalHash`.
++- This automatically covers:
++  - client `SetStreamMetadata`,
++  - soft delete (`DeleteStreamInternal`, `Streams.Delete.cs:142`, writes `truncateBefore`
++    sentinel → floor jumps to "all hidden"),
++  - recreate-after-soft-delete (`Streams.AppendBatch.cs:117`, writes
++    `truncateBefore = revisionBeforeAppend + 1`).
++
++### C. Hard delete / tombstone
++`TombstoneStreamInternal` (`Streams.Delete.cs:47`) already sets `streams.deleted = 1` on the
++stream and its metastream. No change needed — the read join filters `ts.deleted = 0`.
++
++## Read-path changes (`Streams.Read.cs`)
++
++- **`$ce`/`$et` (link-only streams):** replace the per-row `ResolveLink` loop in
++  `ReadStreamForwards` (`:367`) with the single self-join above. Map `t.*` to the resolved
++  event; carry `l.position` as the link/commit position to preserve response shape
++  (`ConvertToResolvedReadResp`).
++- **`ReadStreamBackwards`, `ReadAllForwards`, `ReadAllBackwards`, subscription catch-up:** same
++  substitution. `$all` and ordinary streams are *mixed* (data + link rows), so use a
++  `LEFT JOIN` on the target and, in code, return the target columns when
++  `link_target_position` is non-null and the target passes the floor filter, else the row
++  itself. Live-tail subscription delivery is unchanged (single event = single join).
++- **Normal (non-link) reads:** replace the `GetReadVisibility` metadata round trip
++  (`:332`) with the floor computed from the `streams` row already fetched. Fold
++  `deleted`, `version`, `max_count`, `truncate_before` into one `SELECT` so `effectiveStart`
++  needs no extra query. This removes a per-read metadata query across the **entire** read path,
++  not just projections.
++- **NULL fallback:** any link row with `link_target_position IS NULL` (un-backfilled history,
++  or arbitrary user-authored `$>` links whose target was unknown at write time) falls back to
++  the existing `ResolveLink`. Keep that method for this path.
++
++## Semantics to preserve (test these explicitly)
++
++- **Dropped targets:** `INNER JOIN` omits hidden/deleted targets, matching today's
++  "`ResolveLink` returns null → skip". A `LIMIT n` page may legitimately return `< n` events
++  — unchanged from current behavior.
++- **Soft-deleted target:** floor = sentinel hides all events; preserve the `StreamNotFound`
++  response path (`:353`).
++- **Compatibility markers:** `FirstStreamPosition` / `LastStreamPosition` (`:363`,`:386`)
++  recomputed from floor/version.
++- **Deterministic link ids:** unaffected (`index_link_event_ids`).
++- **Per-partition positions:** `link_target_position` references a row in the same
++  schema/partition (links are written in the target's append transaction). Document this
++  assumption — a bare `position` FK cannot cross partitions.
++
++## Migration / backfill (gate the new read path behind a flag until complete)
++
++1. Add the columns (idempotent).
++2. Backfill `streams.truncate_before` / `streams.max_count` from the latest metadata event of
++   each metastream.
++3. Backfill `messages.link_target_position`: for each `LinkTo` row, parse `{version}@{name}`,
++   resolve `hash(name)` + `version` → target `position`, update in batches. Leave NULL where
++   the target no longer resolves (handled by the fallback path).
++4. Flip reads to the self-join path. After a bake period with the fallback exercised, the old
++   N+1 `ResolveLink` remains only for genuinely unresolved/user links.
++
++## Out of scope
++
++- **`$maxAge`** — not enforced today; a static floor cannot express clock-driven visibility.
++  If ever needed, add a background sweeper or a residual read-time check for streams with
++  `max_age` set (the design leaves room for it).
++- **KurrentDb backend** — resolves links in the external store itself; these changes apply
++  only to the SQLite/Postgres targets.
++
++## Validation
++
++- Unit/integration: extend `index_category_streams`, `read_all_events_forward_with_linkto`,
++  `read_events_linked_to_deleted_stream`, `subscribe_resolve_link_to`, `soft_deleted_stream`,
++  `stream_metadata`. Add: `maxCount` trims `$ce`/`$et` reads; `truncateBefore` hides links;
++  tombstone hides links; recreate-after-soft-delete visibility; NULL-fallback path; backfill
++  correctness.
++- Performance: assert round-trip/query count for an N-link `$et` page is constant (1) vs the
++  old `1 + 4N`; benchmark large cold `$ce`/`$et` reads on Postgres.
++
++## Rollout order
++
++1. Schema + write-path populating new columns (forward-compatible; old read path still valid).
++2. Backfill historical data.
++3. Flip read path behind the flag; verify parity.
++4. Remove the N+1 loop from the hot path after bake (keep fallback for NULL targets).
++
++## As-built notes
++
++Implemented on branch `condron/read-optimization`. Deviations from the plan above:
++
++- **No feature flag.** The read path was made unconditionally safe instead: it `LEFT JOIN`s the target and, per
++  row, takes the self-join result when `link_target_position` is present and falls back to the per-link
++  `ResolveLink` when it is `NULL`. Legacy/user-authored links therefore stay correct with no flag and no
++  staged cutover. A populated pointer to a now-missing/hidden target resolves to a null event (link preserved),
++  matching the prior `ResolveLink`-returns-null behaviour.
++- **Visibility materialized as a per-stream floor**, computed inline in the join from
++  `streams.version`/`max_count`/`truncate_before` (`GREATEST` on Postgres, scalar `MAX` on SQLite) plus the
++  existing `streams.deleted`. `$maxAge` remains unenforced (clock-driven), exactly as before.
++- **Metadata mirroring** lives in `MirrorMetadataToStreamRow` (`Streams.Metadata.cs`), called from
++  `WriteMetadataEvent` (soft-delete/recreate) and from `AppendToStreamCore` on direct metastream appends. It
++  upserts: metadata set before the stream exists (e.g. `SetStreamMetadata` with `NoStream`) creates a
++  placeholder `version -1` header row carrying the columns.
++- **No backfill / no existing-DB migration.** There is no deployed base, so fresh databases get the new
++  columns directly from `CREATE TABLE` and no historical data needs materializing. The earlier
++  `BackfillVisibilityColumns` migration and the idempotent `ALTER`/pragma column-adds were removed. (The
++  per-link `ResolveLink` fallback remains, but only for genuinely pointerless links — user-authored `$>`
++  events written directly by a client, which never carry a `link_target_position`.)
++- **Tests:** `tests/API/Grpc/category_and_event_type_reads_respect_source_visibility.cs` covers
++  `$et`/`$ce` resolution, `maxCount`/`truncateBefore` trimming, and hiding after a contained source stream is
++  tombstoned (hard delete) or soft-deleted, on both projection types. Full gRPC suites pass on SQLite and
++  Postgres (216 each); ReactiveDomain/Application suites green on both backends.
+diff --git a/docs/read-write-performance-review.md b/docs/read-write-performance-review.md
+new file mode 100644
+index 0000000..819d14c
+--- /dev/null
++++ b/docs/read-write-performance-review.md
+@@ -0,0 +1,253 @@
++# Postgres & SQLite Performance Review
++
++Review of the Postgres and SQLite storage implementations under `src/Grpc/` for
++Big-O / query-optimization issues. Findings are ordered by impact. Each lists the
++concrete location, the cost, and the fix. A remediation plan for the Critical and
++High findings follows at the end.
++
++Reviewed files: `Streams.Read.cs`, `Streams.Metadata.cs`, `Streams.Storage.cs`,
++`Streams.Append.cs`, `Streams.AppendBatch.cs`, `Streams.PartitionWriter.cs`,
++`Streams.cs`, `Streams.Delete.cs`.
++
++---
++
++## Critical
++
++### C1 — Read path ignores its own materialized columns (3 round-trips + a JSON scan per read)
++
++Every direct stream read runs three sequential lookups before the data query.
++In `ReadStreamForwards` / `ReadStreamBackwards` (`Streams.Read.cs:390-395`):
++
++```
++IsStreamDeleted(command, streamName)       // SELECT deleted FROM streams WHERE id = @id
++GetStreamVersion(command, streamName)      // SELECT version FROM streams WHERE id = @id
++GetReadVisibility(command, streamName, ..)  // -> GetLatestMetadataJson: messages⋈streams
++                                            //    ORDER BY stream_version DESC LIMIT 1 + JsonNode.Parse
++```
++
++- The first two hit the **same** `streams` row by `id`.
++- The third (`Streams.Metadata.cs:78-94` → `GetLatestMetadataJson:20-38`) joins
++  `messages`, sorts by `stream_version DESC`, takes the top row, and JSON-parses
++  it — **on every read**.
++
++The recent partition work already mirrors `max_count`, `truncate_before` (plus
++`version`, `deleted`) onto the `streams` row via `MirrorMetadataToStreamRow`
++(`Streams.Metadata.cs:99`), and the link-resolution path already trusts those
++columns (`VisibilityFloorExpr`, `Streams.Read.cs:265-268`). The direct-read path
++is inconsistent with its own optimization.
++
++All three collapse into one query:
++
++```sql
++SELECT version, deleted, max_count, truncate_before FROM streams WHERE id = @id;
++```
++
++`minVisible` / `softDeleted` are then computed in C# from those columns — the
++formula in `GetReadVisibility:88-93` (`max(truncateBefore, lastVersion - maxCount + 1)`)
++is identical to the SQL `VisibilityFloorExpr`. The `$`-prefix exemption is
++preserved: those rows keep NULL columns → floor 0, matching the early return.
++
++**Impact:** removes 2 round-trips and a metastream join+sort+JSON-parse from every
++stream read. Highest-value, lowest-risk change. Also de-risks C-adjacent finding M1.
++
++---
++
++## High
++
++### H1 — `SnapshotStreamHeaderCache` copies the entire (unbounded) header cache on every append
++
++`AppendToStreamCore` snapshots the full header dictionary on entry and restores it
++on both success and failure (`Streams.AppendBatch.cs:62, 155, 170`; implementation
++`Streams.PartitionWriter.cs:81-88`). That is two O(N) dictionary copies per append,
++where N = every distinct stream / `$ce` / `$et` ever touched by this writer.
++
++Two problems compound:
++
++- **The header cache is never evicted** (`PartitionWriter.HeaderCache`; only
++  `Put`/`Remove` on explicit invalidation). It grows with the number of distinct
++  streams for the process lifetime — unbounded memory.
++- As it grows, the per-append snapshot/restore cost grows with it, on the serial
++  write hot path.
++
++The snapshot exists only to roll back speculative `PutStreamHeaderCache` inserts
++done during `GetOrCreateStreamHeader` misses. Track just the touched keys and revert
++those, instead of cloning the whole map. Separately, consider a bounded/LRU cache to
++cap memory.
++
++**Resolved.** Both halves are done: a scoped undo log on `PartitionWriter` reverts
++only the entries an append touched (O(touched) instead of O(cache size)), and the
++cache is now a bounded LRU (`StorageOptions.HeaderCacheCapacity`, default 100k) so
++growth is capped — evicted entries reload from the DB on next touch. Eviction is
++correctness-safe (read-through, never introduces a stale value) and composes with the
++undo scope. Covered by `append_header_cache_rollback` and `header_cache_eviction`
++tests. Tradeoff: a hot stream set larger than the cap incurs a DB reload per evicted
++stream on its next write; tune the cap up if that matters.
++
++### H2 — Filtered `$all` is an inherent scan; candidate indexes are NOT usable (investigated — no code change)
++
++Original hypothesis: `messages` has no index on `type` and `streams.id_original`'s
++btree can't serve a prefix `LIKE`, so filtered reads (`Streams.Read.cs:329-348`)
++full-scan; add `text_pattern_ops` / `messages(type)` indexes.
++
++**Investigation (EXPLAIN ANALYZE on Postgres 16, ~400k messages / 5k streams / 20
++types) refuted the fix.** Both candidate indexes produced plans *identical* to having
++no index:
++
++- The filtered `$all` query is
++  `... WHERE m.position >= @start AND <filter> ORDER BY m.position LIMIT @count`.
++  The planner always drives from the `messages` **position primary key** (already in
++  the required order, stops at `LIMIT`) and applies the filter inline.
++- **Stream-prefix** (`s.id_original LIKE 'p%'`) is a predicate on the *joined*
++  `streams` row (applied via a Memoize'd PK lookup), not on the driving scan — so an
++  index on `streams.id_original` (plain or `text_pattern_ops`) **can never be used**
++  here. Confirmed: identical plan/timing with and without it.
++- **Event-type** (`m.type LIKE 'p%'`) is on the driving table, but an index-on-`type`
++  plan would have to **sort** the matches back into position order, which loses
++  against walking the position PK for an ordered `LIMIT`. The planner ignored the
++  `messages(type)` index even when present.
++
++Conclusion: neither index helps any real query shape (with or without `LIMIT` — the
++no-LIMIT subscription case still favors the position scan to avoid a sort), and both
++would add maintenance to the hottest tables (`messages` takes ~3N inserts per append
++via the user + `$et` + `$ce` rows). **No index added.**
++
++The genuine cost is inherent: a filtered `$all` scans from `@start` until it
++accumulates `@count` matches, so a selective filter examines many rows per hit. The
++efficient access path already exists — the materialized `$ce-<category>` and
++`$et-<type>` **projection streams** that appends maintain (`Streams.AppendBatch.cs`).
++Reading "all events of type/category X" should target those streams (served by the
++`(stream_id_internal, stream_version)` index as ordinary single-stream reads), not a
++filtered `$all`. The SQLite prefix-`LIKE` non-sargability is likewise moot: for
++`$all` the filter is on the joined table, and for a single-stream read the stream is
++already pinned by `s.id`.
++
++**Action:** documentation only (this note). Revisit only if a future workload needs
++selective filtered `$all` *without* a corresponding projection stream — at which point
++the answer is a new projection/secondary table, not a btree index on the existing
++columns.
++
++---
++
++## Medium (recorded for context; not in the fix plan)
++
++### M1 — `ResolveLink` fallback is still N+1 — DONE
++
++The self-join (`ResolutionColumns` / `ResolutionJoins`) fixed the common case, but
++the per-link fallback `ResolveLink` (`Streams.Read.cs`, taken for un-backfilled
++history / user-authored links) did a deleted check + version check + visibility
++lookup + the fetch = 4 queries per link. **Resolved:** it now calls the C1
++`GetStreamReadState` helper, collapsing the first three into one `streams` read (the
++dead `IsStreamDeleted` / `GetReadVisibility` methods were removed).
++
++### M2 — SQLite `REGEXP` recompiles the pattern per row — DONE
++
++`CreateSqliteReadConnectionFactory` called `Regex.IsMatch(input, pattern)` inside the
++scalar function — recompiling the regex for every row scanned. **Resolved:** compiled
++regexes are now cached by pattern (`RegexOptions.Compiled`), with a 256-entry cap so
++arbitrary client filter patterns can't grow the cache without bound.
++
++## Low
++
++- **No statement preparation.** Commands rebuild `CommandText` as strings with
++  `AddWithValue`; Npgsql does not auto-prepare by default, so Postgres re-parses +
++  re-plans each read. Consider `Max Auto Prepare` or cached prepared commands.
++- **`SetSearchPath` extra round-trip per read** on non-public partitions
++  (`Streams.Storage.cs:33-41`). Reads use the pooled `NpgsqlDataSource`; set
++  search_path via a data-source connection-init callback (per physical connection)
++  rather than per request.
++- **`GetExistingEventIds` loads every event id of a stream** into a HashSet
++  (`Streams.Append.cs`) — O(stream length); only on the idempotency-retry path.
++  **Resolved:** scoped to the incoming batch's (de-duped) ids via
++  `WHERE event_id IN (…)`, chunked under SQLite's bound-parameter cap — now O(batch)
++  not O(stream length). Same result set (every id tested downstream is one of the
++  probed ids), verified by the `idempotency_cold_path` tests.
++- **`ExecutePostgresAppendBatch` does 13 `List.ToArray()` copies** per batch
++  (`Streams.AppendBatch.cs:357-395`). Build arrays directly in `BuildAppendBatchPlan`
++  if append throughput matters.
++
++---
++
++## Remediation Plan (Critical + High)
++
++### Phase 1 — C1: collapse the read-path metadata lookups (highest value, lowest risk)
++
++**Goal:** one `streams` read replaces `IsStreamDeleted` + `GetStreamVersion` +
++`GetReadVisibility` on the direct-read path.
++
++1. Add a single helper, e.g. `ReadStreamReadState(command, streamName)`, returning
++   `(long version, bool deleted, long minVisible, bool softDeleted)`, backed by:
++   ```sql
++   SELECT version, deleted, max_count, truncate_before FROM streams WHERE id = @id;
++   ```
++   Compute `minVisible` / `softDeleted` in C# using the existing
++   `GetReadVisibility:88-93` formula. Preserve the `$`-prefix exemption (NULL columns
++   ⇒ floor 0). Handle the no-row case (stream never created) as today's `version = -1`.
++2. Rewrite `ReadStreamForwards` (`Streams.Read.cs:390-395`) and `ReadStreamBackwards`
++   (`:462-467`) to call it once. Keep the `StreamDeleted` throw and the
++   `softDeleted || lastVersion < 0` not-found branch behaviorally identical.
++3. Keep `IsStreamDeleted` / `GetStreamVersion` / `GetReadVisibility` for the callers
++   that still need them (writes, link fallback) — do not delete them yet.
++4. **Verification:** the projection-vs-direct-read visibility tests referenced in the
++   code comments (`Streams.Read.cs:262-264`) already pin equivalence between the SQL
++   floor and the C# floor. Run the full API + Application suites on both backends
++   (`Grpc.Sqlite`, `Grpc.Postgres`, `ReactiveDomain.*`). Add a targeted test for
++   max_count/truncate_before reads if not already covered.
++5. **Optional follow-on (M1):** point `ResolveLink` at the same helper to flatten the
++   per-link fallback.
++
++*Risk:* low — relies on already-materialized columns the link path trusts; guarded by
++existing equivalence tests. Correctness hinge is that `MirrorMetadataToStreamRow`
++keeps the columns in sync (it does, by construction, and is the same source the
++self-join reads).
++
++### Phase 2 — H1: stop cloning the whole header cache per append
++
++**Goal:** O(touched-streams) rollback instead of O(all-cached-streams), and bound
++memory.
++
++1. Replace snapshot/restore with change-tracking: have `GetOrCreateStreamHeader`'s
++   miss path record each speculative key it inserts into a per-append
++   `addedKeys`/`priorValues` list. On failure, revert exactly those; on success,
++   discard the tracking. Removes both O(N) copies in `AppendToStreamCore`
++   (`Streams.AppendBatch.cs:62, 155, 170`).
++   - Note the success path currently does `Restore(snapshot)` then re-applies
++     `UpdatedHeaders` — the replacement must keep the net post-commit cache state
++     identical (committed headers applied, speculative-but-unused inserts dropped).
++2. Add eviction to `PartitionWriter.HeaderCache`: a bounded LRU (size from config,
++   sane default). Eviction is safe — entries are a read-through cache rebuilt from the
++   DB on miss (`LoadStreamHeaderFromDb`).
++3. **Verification:** existing append/idempotency/soft-delete tests (the header-cache
++   invariant tests in `Streams.WriteCache.cs:34-48` and
++   `soft_delete_metastream_diagnostics`). Add a test that forces a mid-append failure
++   (e.g. version conflict) and asserts the cache is byte-for-byte what it was before
++   the attempt. Add a test that exceeds the LRU bound and confirms correctness after
++   eviction.
++
++*Risk:* medium — touches write-path rollback correctness. Land behind the existing
++cache-invariant tests; consider doing change-tracking first (behavior-preserving) and
++LRU eviction as a separate commit.
++
++### Phase 3 — H2: investigate filtered-read indexing — DONE (no code change)
++
++**Outcome:** investigated with `EXPLAIN ANALYZE` (see the H2 finding above) and found
++the proposed indexes are not usable by the actual `ORDER BY position LIMIT` query
++shape and would only add write overhead. No schema change made. The efficient access
++path for selective reads already exists (the `$ce-`/`$et-` projection streams). Action
++recorded as documentation. Revisit only for a future workload that needs selective
++filtered `$all` with no corresponding projection stream — the answer there is a new
++projection/secondary table, not a btree on the existing columns.
++
++## Status
++
++| Finding | Severity | Status |
++|---------|----------|--------|
++| C1 — collapse read-path metadata lookups | Critical | Done |
++| H1 — per-append header-cache clone | High | Done (change-tracking + bounded LRU) |
++| H2 — filtered-read indexing | High | Investigated — no change (indexes not usable) |
++| M1 — `ResolveLink` N+1 fallback | Medium | Done (uses C1 helper) |
++| M2 — SQLite regex recompile per row | Medium | Done (compiled cache) |
++
++### Sequencing
++
++C1 first (independent, unblocks M1). H1 and H2 are independent of C1 and of each
++other. Run both backend test suites after each phase.
+diff --git a/src/Grpc/StorageOptions.cs b/src/Grpc/StorageOptions.cs
+index 1691638..e8d30dd 100644
+--- a/src/Grpc/StorageOptions.cs
++++ b/src/Grpc/StorageOptions.cs
+@@ -9,13 +9,22 @@ public sealed record StorageOptions(
+ 	StorageBackend Backend,
+ 	FileInfo? DatabaseFile,
+ 	string? ConnectionString,
+-	IReadOnlyList<string>? SchemaPrefixes = null) {
+-	public static StorageOptions ForSqlite(FileInfo databaseFile) =>
+-		new(StorageBackend.Sqlite, databaseFile, null);
++	IReadOnlyList<string>? SchemaPrefixes = null,
++	int HeaderCacheCapacity = 100_000) {
++	// Upper bound on each writer's read-through stream-header cache. Caps memory for stores with many distinct
++	// streams; an evicted header reloads from the DB on the next write to that stream. Sized generously so a
++	// typical working set never evicts — lower it if memory matters more than write-path cache hits, or raise
++	// it if the hot stream set is larger.
++	public const int DefaultHeaderCacheCapacity = 100_000;
++
++	public static StorageOptions ForSqlite(FileInfo databaseFile,
++		int headerCacheCapacity = DefaultHeaderCacheCapacity) =>
++		new(StorageBackend.Sqlite, databaseFile, null, HeaderCacheCapacity: headerCacheCapacity);
+ 
+ 	// schemaPrefixes is the Postgres-only allow-list of ReactiveDomain stream prefixes that map to dedicated
+ 	// schemas (see PrefixedCamelCaseStreamNameBuilder). null/empty leaves every stream in the default `public`
+ 	// schema (feature off). Streams whose prefix is not listed are rejected.
+-	public static StorageOptions ForPostgres(string connectionString, IReadOnlyList<string>? schemaPrefixes = null) =>
+-		new(StorageBackend.Postgres, null, connectionString, schemaPrefixes);
++	public static StorageOptions ForPostgres(string connectionString, IReadOnlyList<string>? schemaPrefixes = null,
++		int headerCacheCapacity = DefaultHeaderCacheCapacity) =>
++		new(StorageBackend.Postgres, null, connectionString, schemaPrefixes, headerCacheCapacity);
+ }
+diff --git a/src/Grpc/Streams.Append.cs b/src/Grpc/Streams.Append.cs
+index 64f02c0..27dc875 100644
+--- a/src/Grpc/Streams.Append.cs
++++ b/src/Grpc/Streams.Append.cs
+@@ -1,4 +1,5 @@
+ using System.Data.Common;
++using System.Text;
+ using Grpc.Core;
+ using PowerModels.Persistence.Streams;
+ using Uuid = KurrentDB.Client.Uuid;
+@@ -92,7 +93,7 @@ partial class Streams {
+ 	private AppendResp RetryAppendStrippingIdempotentEvents(PartitionWriter writer, StreamName streamName,
+ 		long expectedVersion,
+ 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
+-		var existing = GetExistingEventIds(writer, streamName);
++		var existing = GetExistingEventIds(writer, streamName, events);
+ 
+ 		var firstNew = 0;
+ 		while (firstNew < events.Count && existing.Contains(events[firstNew].eventId.ToGuid())) {
+@@ -109,22 +110,61 @@ partial class Streams {
+ 		return AppendToStreamCore(writer, streamName, -2 /* Any */, newEvents);
+ 	}
+ 
+-	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName) {
+-		using var command = writer.Connection.CreateCommand();
+-		command.CommandText =
+-			"""
+-			SELECT m.event_id
+-			FROM messages m JOIN streams s ON s.id_internal = m.stream_id_internal
+-			WHERE s.id = @id;
+-			""";
+-		command.AddWithValue("@id", streamName.HashedName);
++	// Probes which of the incoming batch's event ids already exist in the stream — only those can be idempotent
++	// duplicates, so scope the query to them rather than loading the whole stream (O(batch) not O(stream length)).
++	// Ids are de-duped first (a batch may legitimately repeat one) and the probe is chunked to stay under SQLite's
++	// bound-parameter cap.
++	private const int EventIdProbeChunkSize = 500;
+ 
++	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName,
++		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
++		var candidateIds = new List<Guid>();
+ 		var result = new HashSet<Guid>();
+-		using var reader = command.ExecuteReaderLogged(_logger);
+-		while (reader.Read()) {
+-			result.Add(new Guid((byte[])reader.GetValue(0)));
++		foreach (var (eventId, _, _, _, _) in events) {
++			var id = eventId.ToGuid();
++			if (result.Add(id)) {
++				candidateIds.Add(id);
++			}
++		}
++
++		// result was reused above to de-dupe candidateIds; reset it to hold the actual hits.
++		result.Clear();
++		if (candidateIds.Count == 0) {
++			return result;
++		}
++
++		using var command = writer.Connection.CreateCommand();
++		for (var offset = 0; offset < candidateIds.Count; offset += EventIdProbeChunkSize) {
++			var chunk = Math.Min(EventIdProbeChunkSize, candidateIds.Count - offset);
++
++			var placeholders = new StringBuilder();
++			for (var i = 0; i < chunk; i++) {
++				if (i > 0) {
++					placeholders.Append(',');
++				}
++
++				placeholders.Append("@e").Append(i);
++			}
++
++			command.Parameters.Clear();
++			command.CommandText =
++				$"""
++				SELECT m.event_id
++				FROM messages m JOIN streams s ON s.id_internal = m.stream_id_internal
++				WHERE s.id = @id AND m.event_id IN ({placeholders});
++				""";
++			command.AddWithValue("@id", streamName.HashedName);
++			for (var i = 0; i < chunk; i++) {
++				command.AddWithValue($"@e{i}", candidateIds[offset + i].ToByteArray());
++			}
++
++			using var reader = command.ExecuteReaderLogged(_logger);
++			while (reader.Read()) {
++				result.Add(new Guid((byte[])reader.GetValue(0)));
++			}
+ 		}
+ 
++		command.Parameters.Clear();
+ 		return result;
+ 	}
+ 
+diff --git a/src/Grpc/Streams.AppendBatch.cs b/src/Grpc/Streams.AppendBatch.cs
+index 6e10f37..c4fae47 100644
+--- a/src/Grpc/Streams.AppendBatch.cs
++++ b/src/Grpc/Streams.AppendBatch.cs
+@@ -23,6 +23,7 @@ partial class Streams {
+ 		public required List<string> Types { get; init; }
+ 		public required List<byte[]> Data { get; init; }
+ 		public required List<byte[]> Metadata { get; init; }
++		public required List<long?> LinkTargetPositions { get; init; }
+ 		public required List<long> UpdateStreamIds { get; init; }
+ 		public required List<long> UpdateVersions { get; init; }
+ 		public required List<long> UpdatePositions { get; init; }
+@@ -58,7 +59,7 @@ partial class Streams {
+ 		using var command = writer.Connection.CreateCommand();
+ 		command.Transaction = transaction;
+ 
+-		var cacheSnapshot = SnapshotStreamHeaderCache(writer);
++		BeginStreamHeaderCacheScope(writer);
+ 		try {
+ 			var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
+ 
+@@ -92,7 +93,7 @@ partial class Streams {
+ 				}
+ 
+ 				if (!VersionSatisfied(revision)) {
+-					RestoreStreamHeaderCache(writer, cacheSnapshot);
++					RollbackStreamHeaderCacheScope(writer);
+ 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
+ 				}
+ 			}
+@@ -130,10 +131,28 @@ partial class Streams {
+ 				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
+ 			}
+ 
++			// A client writing $metadata directly to a metastream goes through the batch above (not
++			// WriteMetadataEvent), so mirror the resulting visibility metadata onto the original stream's row here.
++			// The softDeletedMeta branch already mirrored via WriteMetadataEvent, so skip it to avoid a double write;
++			// and reuse the just-written metadata bytes from the batch rather than re-reading them from the DB.
++			if (IsMetastream(streamName) && !softDeletedMeta) {
++				byte[]? latestMetadata = null;
++				for (var i = events.Count - 1; i >= 0; i--) {
++					if (events[i].eventType == Constants.EventTypes.StreamMetadata) {
++						latestMetadata = events[i].data;
++						break;
++					}
++				}
++
++				if (latestMetadata is not null) {
++					MirrorMetadataToStreamRow(command, OriginalStreamOf(streamName), latestMetadata);
++				}
++			}
++
+ 			transaction.Commit();
+ 			CommitWritePosition(writer, position);
+ 
+-			RestoreStreamHeaderCache(writer, cacheSnapshot);
++			RollbackStreamHeaderCacheScope(writer);
+ 			foreach (var (hashed, entry) in plan.UpdatedHeaders) {
+ 				writer.PutHeader(hashed, entry);
+ 			}
+@@ -148,7 +167,7 @@ partial class Streams {
+ 				}
+ 			};
+ 		} catch {
+-			RestoreStreamHeaderCache(writer, cacheSnapshot);
++			RollbackStreamHeaderCacheScope(writer);
+ 			throw;
+ 		}
+ 	}
+@@ -175,6 +194,7 @@ partial class Streams {
+ 		var types = new List<string>();
+ 		var dataList = new List<byte[]>();
+ 		var metadataList = new List<byte[]>();
++		var linkTargetPositions = new List<long?>();
+ 
+ 		var streamFinalVersion = new Dictionary<long, long>();
+ 		var streamFinalPosition = new Dictionary<long, long>();
+@@ -226,17 +246,18 @@ partial class Streams {
+ 					var userPosition = ++position;
+ 
+ 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
+-						dataList, metadataList,
++						dataList, metadataList, linkTargetPositions,
+ 						eventId.ToGuid().ToByteArray(), streamIdInternal, userRevision, userPosition, createdUtc,
+-						contentType, eventType, data, metadata);
++						contentType, eventType, data, metadata, null);
+ 
+ 					var etRevision = eventTypeVersionInternal + 1;
+ 					var etPosition = ++position;
+ 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
+-						dataList, metadataList,
++						dataList, metadataList, linkTargetPositions,
+ 						eventTypeEventId.ToByteArray(), eventTypeStreamIdInternal, etRevision, etPosition, createdUtc,
+ 						Constants.Metadata.ContentTypes.ApplicationOctetStream, Constants.EventTypes.LinkTo,
+-						Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>());
++						Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>(),
++						userPosition);
+ 
+ 					batchOverlay[eventTypeStreamName.HashedName] =
+ 						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, false);
+@@ -247,11 +268,12 @@ partial class Streams {
+ 						var ceRevision = ++categoryVersion;
+ 						var cePosition = ++position;
+ 						AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
+-							dataList, metadataList,
++							dataList, metadataList, linkTargetPositions,
+ 							categoryEventId.ToByteArray(), categoryStreamIdInternal, ceRevision, cePosition,
+ 							createdUtc,
+ 							Constants.Metadata.ContentTypes.ApplicationOctetStream, Constants.EventTypes.LinkTo,
+-							Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>());
++							Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>(),
++							userPosition);
+ 
+ 						streamFinalVersion[categoryStreamIdInternal] = ceRevision;
+ 						streamFinalPosition[categoryStreamIdInternal] = cePosition;
+@@ -294,6 +316,7 @@ partial class Streams {
+ 			Types = types,
+ 			Data = dataList,
+ 			Metadata = metadataList,
++			LinkTargetPositions = linkTargetPositions,
+ 			UpdateStreamIds = updateStreamIds,
+ 			UpdateVersions = updateVersions,
+ 			UpdatePositions = updatePositions,
+@@ -306,9 +329,9 @@ partial class Streams {
+ 	private static void AddRow(
+ 		List<byte[]> eventIds, List<long> streamIds, List<long> streamVersions, List<long> positions,
+ 		List<string> createdUtcList, List<string> contentTypes, List<string> types, List<byte[]> dataList,
+-		List<byte[]> metadataList,
++		List<byte[]> metadataList, List<long?> linkTargetPositions,
+ 		byte[] eventId, long streamIdInternal, long streamVersion, long rowPosition, string createdUtc,
+-		string contentType, string type, byte[] data, byte[] metadata) {
++		string contentType, string type, byte[] data, byte[] metadata, long? linkTargetPosition) {
+ 		eventIds.Add(eventId);
+ 		streamIds.Add(streamIdInternal);
+ 		streamVersions.Add(streamVersion);
+@@ -318,6 +341,7 @@ partial class Streams {
+ 		types.Add(type);
+ 		dataList.Add(data);
+ 		metadataList.Add(metadata);
++		linkTargetPositions.Add(linkTargetPosition);
+ 	}
+ 
+ 	private void ExecutePostgresAppendBatch(DbCommand command, AppendBatchPlan plan) {
+@@ -326,7 +350,7 @@ partial class Streams {
+ 			"""
+ 			SELECT streamstore_append_batch(
+ 			    @event_id, @stream_id_internal, @stream_version, @msg_position,
+-			    @created_utc, @content_type, @type, @data, @metadata,
++			    @created_utc, @content_type, @type, @data, @metadata, @link_target_position,
+ 			    @update_stream_id, @update_version, @update_msg_position);
+ 			""";
+ 
+@@ -357,6 +381,9 @@ partial class Streams {
+ 		command.Parameters.Add(new NpgsqlParameter("metadata", NpgsqlDbType.Bytea | NpgsqlDbType.Array) {
+ 			Value = plan.Metadata.ToArray()
+ 		});
++		command.Parameters.Add(new NpgsqlParameter("link_target_position", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
++			Value = plan.LinkTargetPositions.ToArray()
++		});
+ 		command.Parameters.Add(new NpgsqlParameter("update_stream_id", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
+ 			Value = plan.UpdateStreamIds.ToArray()
+ 		});
+@@ -381,9 +408,9 @@ partial class Streams {
+ 		}
+ 	}
+ 
+-	// SQLite caps bound parameters per statement (SQLITE_MAX_VARIABLE_NUMBER). At 9 params/row a single
++	// SQLite caps bound parameters per statement (SQLITE_MAX_VARIABLE_NUMBER). At 10 params/row a single
+ 	// INSERT would overflow for large appends, so the rows are chunked across multiple INSERTs inside the
+-	// one append transaction. 500 rows (4500 params) stays well under the limit on any supported SQLite.
++	// one append transaction. 500 rows (5000 params) stays well under the limit on any supported SQLite.
+ 	private const int SqliteInsertRowsPerStatement = 500;
+ 
+ 	private void ExecuteSqliteAppendBatch(DbCommand command, AppendBatchPlan plan) {
+@@ -402,14 +429,14 @@ partial class Streams {
+ 				}
+ 
+ 				values.Append(
+-					$"(@eventId{i}, @streamId{i}, @position{i}, @streamVersion{i}, @createdUtc{i}, @contentType{i}, @type{i}, @data{i}, @metadata{i})");
++					$"(@eventId{i}, @streamId{i}, @position{i}, @streamVersion{i}, @createdUtc{i}, @contentType{i}, @type{i}, @data{i}, @metadata{i}, @linkTarget{i})");
+ 			}
+ 
+ 			command.Parameters.Clear();
+ 			command.CommandText =
+ 				$"""
+ 				INSERT INTO messages(
+-				    event_id, stream_id_internal, [position], stream_version, created_utc, content_type, type, data, metadata
++				    event_id, stream_id_internal, [position], stream_version, created_utc, content_type, type, data, metadata, link_target_position
+ 				)
+ 				VALUES {values};
+ 				""";
+@@ -425,6 +452,7 @@ partial class Streams {
+ 				command.AddWithValue($"@type{i}", plan.Types[row]);
+ 				command.AddWithValue($"@data{i}", plan.Data[row]);
+ 				command.AddWithValue($"@metadata{i}", plan.Metadata[row]);
++				command.AddWithValue($"@linkTarget{i}", plan.LinkTargetPositions[row]);
+ 			}
+ 
+ 			command.ExecuteNonQueryLogged(_logger);
+diff --git a/src/Grpc/Streams.Metadata.cs b/src/Grpc/Streams.Metadata.cs
+index 66fef2b..c1b94ca 100644
+--- a/src/Grpc/Streams.Metadata.cs
++++ b/src/Grpc/Streams.Metadata.cs
+@@ -73,22 +73,90 @@ partial class Streams {
+ 	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
+ 		GetTruncateBefore(command, streamName) == Constants.Streams.DeletedStreamTruncateBefore;
+ 
+-	private (long MinVisible, bool SoftDeleted) GetReadVisibility(DbCommand command, StreamName streamName,
+-		long lastVersion) {
++	// Single-query read state for the read paths: the hard-deleted flag, last version, and the visibility floor /
++	// soft-delete flag — all from the stream's own materialized row (version/deleted/max_count/truncate_before).
++	// This replaced the former three-lookup sequence (a deleted check + a version check + a visibility lookup that
++	// joined + sorted + JSON-parsed the metastream on every read). The max_count/truncate_before columns are the
++	// same ones the link-resolution self-join trusts (VisibilityFloorExpr, Streams.Read.cs), kept in sync by
++	// MirrorMetadataToStreamRow.
++	//
++	// The floor math here is the canonical C# visibility floor and MUST stay equivalent to the SQL
++	// VisibilityFloorExpr (Streams.Read.cs), including the $-prefixed-stream exemption — see the note there.
++	private (long Version, bool Deleted, long MinVisible, bool SoftDeleted) GetStreamReadState(
++		DbCommand command, StreamName streamName) {
++		command.Parameters.Clear();
++		command.CommandText = "SELECT version, deleted, max_count, truncate_before FROM streams WHERE id = @id;";
++		command.AddWithValue("@id", streamName.HashedName);
++
++		long version = -1;
++		var deleted = false;
++		long? maxCount = null;
++		long? truncateBefore = null;
++
++		using (var reader = command.ExecuteReaderLogged(_logger)) {
++			if (reader.Read()) {
++				version = reader.GetInt64(0);
++				// deleted is smallint on Postgres, integer on SQLite — read provider-agnostically.
++				deleted = reader.GetValue(1) switch {
++					long l => l != 0,
++					int i => i != 0,
++					short s => s != 0,
++					_ => false
++				};
++				maxCount = reader.IsDBNull(2) ? null : reader.GetInt64(2);
++				truncateBefore = reader.IsDBNull(3) ? null : reader.GetInt64(3);
++			}
++		}
++
++		command.Parameters.Clear();
++
++		// $-prefixed system streams are exempt from $maxCount/$tb trimming; their materialized columns are left NULL
++		// by MirrorMetadataToStreamRow, so this early return keeps their floor at 0 (matching the SQL exemption).
+ 		if (streamName.OriginalName.StartsWith('$')) {
+-			return (0, false);
++			return (version, deleted, 0, false);
+ 		}
+ 
+-		var json = GetLatestMetadataJson(command, streamName);
+-		var truncateBefore = ReadMetadataLong(json, Constants.MetadataKeys.TruncateBefore) ?? 0;
+-		var maxCount = ReadMetadataLong(json, Constants.MetadataKeys.MaxCount) ?? -1;
++		var tb = truncateBefore ?? 0;
++		var mc = maxCount ?? -1;
++		var minByCount = mc > 0 && version >= 0 ? Math.Max(0, version - mc + 1) : 0;
++		return (version, deleted, Math.Max(tb, minByCount), tb == Constants.Streams.DeletedStreamTruncateBefore);
++	}
++
++	// Materialize the visibility-relevant metadata ($maxCount/$tb) onto the original stream's row so reads can
++	// compute the visibility floor inline (and link resolution can filter via a self-join) instead of issuing a
++	// per-read metadata lookup. Called whenever a $metadata event is written for a stream.
++	private void MirrorMetadataToStreamRow(DbCommand command, StreamName originalStream, byte[]? metadataJson) {
++		// System streams ($-prefixed) are exempt from $maxCount/$tb trimming on the read side (see the early return
++		// in GetStreamReadState), so never materialize a floor for them — leaving the columns NULL keeps the
++		// link-resolution floor (VisibilityFloorExpr) at 0, matching direct reads.
++		if (originalStream.OriginalName.StartsWith('$')) {
++			return;
++		}
++
++		var maxCount = ReadMetadataLong(metadataJson, Constants.MetadataKeys.MaxCount);
++		var truncateBefore = ReadMetadataLong(metadataJson, Constants.MetadataKeys.TruncateBefore);
+ 
+-		var minByCount = maxCount > 0 && lastVersion >= 0
+-			? Math.Max(0, lastVersion - maxCount + 1)
+-			: 0;
++		command.Parameters.Clear();
++		command.CommandText = "UPDATE streams SET max_count = @maxCount, truncate_before = @truncateBefore WHERE id = @id;";
++		command.AddWithValue("@maxCount", maxCount);
++		command.AddWithValue("@truncateBefore", truncateBefore);
++		command.AddWithValue("@id", originalStream.HashedName);
++		var affected = command.ExecuteNonQueryLogged(_logger);
++		command.Parameters.Clear();
+ 
+-		return (Math.Max(truncateBefore, minByCount),
+-			truncateBefore == Constants.Streams.DeletedStreamTruncateBefore);
++		if (affected == 0) {
++			// Metadata can be set before the stream itself exists (e.g. SetStreamMetadata with NoStream). Create a
++			// placeholder header row carrying the visibility columns; it has version -1, identical to a stream that
++			// has a metastream but no events yet, and a later append's SELECT-then-INSERT header lookup reuses it.
++			command.CommandText =
++				"INSERT INTO streams (id, id_original, max_count, truncate_before) VALUES (@id, @idOriginal, @maxCount, @truncateBefore);";
++			command.AddWithValue("@id", originalStream.HashedName);
++			command.AddWithValue("@idOriginal", originalStream.OriginalName);
++			command.AddWithValue("@maxCount", maxCount);
++			command.AddWithValue("@truncateBefore", truncateBefore);
++			command.ExecuteNonQueryLogged(_logger);
++			command.Parameters.Clear();
++		}
+ 	}
+ 
+ 	private static byte[] BuildSoftDeleteMetadata() =>
+@@ -145,6 +213,8 @@ partial class Streams {
+ 		command.ExecuteNonQueryLogged(_logger);
+ 		command.Parameters.Clear();
+ 
++		MirrorMetadataToStreamRow(command, OriginalStreamOf(metastream), data);
++
+ 		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, deleted));
+ 	}
+ }
+diff --git a/src/Grpc/Streams.PartitionWriter.cs b/src/Grpc/Streams.PartitionWriter.cs
+index baba005..b245724 100644
+--- a/src/Grpc/Streams.PartitionWriter.cs
++++ b/src/Grpc/Streams.PartitionWriter.cs
+@@ -27,16 +27,17 @@ partial class Streams {
+ 		public string Schema { get; }
+ 		public DbConnection Connection { get; }
+ 		public long NextPosition { get; set; }
+-		public Dictionary<string, StreamHeaderCacheEntry> HeaderCache { get; } = new();
++		private readonly LruHeaderCache _headerCache;
+ 		public ConcurrentDictionary<Guid, SemaphoreSlim> Subscriptions { get; } = new();
+ 
+ 		public PartitionWriter(Streams owner, string schema, DbConnection connection, long? lockKey,
+-			long initialPosition, CancellationToken ct) {
++			long initialPosition, int headerCacheCapacity, CancellationToken ct) {
+ 			_owner = owner;
+ 			Schema = schema;
+ 			Connection = connection;
+ 			_lockKey = lockKey;
+ 			NextPosition = initialPosition;
++			_headerCache = new LruHeaderCache(headerCacheCapacity);
+ 			_ct = ct;
+ 		}
+ 
+@@ -72,19 +73,54 @@ partial class Streams {
+ 				: Connection.BeginTransaction(IsolationLevel.Serializable);
+ 
+ 		public bool TryGetHeader(string hash, out StreamHeaderCacheEntry entry) =>
+-			HeaderCache.TryGetValue(hash, out entry);
++			_headerCache.TryGetValue(hash, out entry);
+ 
+-		public void PutHeader(string hash, StreamHeaderCacheEntry entry) => HeaderCache[hash] = entry;
++		public void PutHeader(string hash, StreamHeaderCacheEntry entry) {
++			RecordUndo(hash);
++			_headerCache[hash] = entry;
++		}
++
++		public void RemoveHeader(string hash) {
++			RecordUndo(hash);
++			_headerCache.Remove(hash);
++		}
++
++		// Header-cache rollback scope. The single write loop wraps each append in a scope so a failed or
++		// conflicting append reverts only the entries it speculatively touched (cache misses, conflict
++		// reconcile) instead of cloning the entire — unbounded — cache twice per append. Only one scope is
++		// ever active (the write loop is serial), so a single undo map suffices. A null value records "the key
++		// was absent before the scope" so rollback removes it.
++		private Dictionary<string, StreamHeaderCacheEntry?>? _undo;
++
++		public void BeginCacheScope() => _undo = new();
++
++		private void RecordUndo(string hash) {
++			// Capture the pre-scope value on first touch only, so repeated mutations of the same key in one
++			// scope still roll back to the value it had when the scope opened.
++			if (_undo is null || _undo.ContainsKey(hash)) {
++				return;
++			}
+ 
+-		public void RemoveHeader(string hash) => HeaderCache.Remove(hash);
++			_undo[hash] = _headerCache.TryGetValue(hash, out var prior) ? prior : null;
++		}
+ 
+-		public Dictionary<string, StreamHeaderCacheEntry> SnapshotHeaders() => new(HeaderCache);
++		// Revert every entry touched since BeginCacheScope to its pre-scope value (removing entries that were
++		// absent), then close the scope. Used on the failure/conflict path (full rollback) and on the success
++		// path before the committed headers are re-applied.
++		public void RollbackCacheScope() {
++			if (_undo is null) {
++				return;
++			}
+ 
+-		public void RestoreHeaders(Dictionary<string, StreamHeaderCacheEntry> snapshot) {
+-			HeaderCache.Clear();
+-			foreach (var (key, entry) in snapshot) {
+-				HeaderCache[key] = entry;
++			foreach (var (hash, prior) in _undo) {
++				if (prior is { } entry) {
++					_headerCache[hash] = entry;
++				} else {
++					_headerCache.Remove(hash);
++				}
+ 			}
++
++			_undo = null;
+ 		}
+ 
+ 		public void Dispose() {
+@@ -106,5 +142,61 @@ partial class Streams {
+ 			Connection.Close();
+ 			Connection.Dispose();
+ 		}
++
++		// Bounded LRU of stream headers, capping what was previously unbounded growth (one entry per distinct
++		// stream / $ce / $et ever touched by this writer). The write loop is the only accessor (serial), so no
++		// locking. Eviction is always correctness-safe and never introduces a stale value: an entry is a
++		// read-through cache value rebuilt from the DB on the next miss (LoadStreamHeaderFromDb), and eviction
++		// only ever removes entries. That is why it composes with the undo scope — rollback restores touched
++		// keys to correct pre-scope values, and any untouched entry an in-flight append evicts simply reloads.
++		private sealed class LruHeaderCache {
++			private readonly int _capacity;
++			private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, StreamHeaderCacheEntry>>> _map;
++			private readonly LinkedList<KeyValuePair<string, StreamHeaderCacheEntry>> _order = new();
++
++			public LruHeaderCache(int capacity) {
++				_capacity = Math.Max(1, capacity);
++				_map = new Dictionary<string, LinkedListNode<KeyValuePair<string, StreamHeaderCacheEntry>>>(
++					Math.Min(_capacity, 1024));
++			}
++
++			public bool TryGetValue(string key, out StreamHeaderCacheEntry entry) {
++				if (_map.TryGetValue(key, out var node)) {
++					_order.Remove(node);
++					_order.AddFirst(node);
++					entry = node.Value.Value;
++					return true;
++				}
++
++				entry = default;
++				return false;
++			}
++
++			public StreamHeaderCacheEntry this[string key] {
++				set {
++					if (_map.TryGetValue(key, out var existing)) {
++						existing.Value = new KeyValuePair<string, StreamHeaderCacheEntry>(key, value);
++						_order.Remove(existing);
++						_order.AddFirst(existing);
++						return;
++					}
++
++					var node = _order.AddFirst(new KeyValuePair<string, StreamHeaderCacheEntry>(key, value));
++					_map[key] = node;
++
++					if (_map.Count > _capacity) {
++						var lru = _order.Last!;
++						_order.RemoveLast();
++						_map.Remove(lru.Value.Key);
++					}
++				}
++			}
++
++			public void Remove(string key) {
++				if (_map.Remove(key, out var node)) {
++					_order.Remove(node);
++				}
++			}
++		}
+ 	}
+ }
+diff --git a/src/Grpc/Streams.Read.cs b/src/Grpc/Streams.Read.cs
+index b30fd44..b8465b1 100644
+--- a/src/Grpc/Streams.Read.cs
++++ b/src/Grpc/Streams.Read.cs
+@@ -195,6 +195,20 @@ partial class Streams {
+ 	private static byte[] ReadEventId(DbDataReader reader, int ordinal) =>
+ 		(byte[])reader.GetValue(ordinal);
+ 
++	// Reads the 8 event columns (event_id, stream_version, position, type, content_type, created_utc, data,
++	// metadata) starting at ordinal `o`, in the fixed order every read query selects them. Centralizing this keeps
++	// the ordinal arithmetic in one place for the several queries that project the same shape at different offsets.
++	private static RecordedEvent ReadRecordedEvent(DbDataReader reader, StreamIdentifier streamIdentifier, int o) =>
++		(streamIdentifier,
++			Uuid.FromGuid(new Guid(ReadEventId(reader, o))),
++			(ulong)reader.GetInt64(o + 1),
++			(ulong)reader.GetInt64(o + 2),
++			reader.GetString(o + 3),
++			reader.GetString(o + 4),
++			ReadCreatedUtc(reader, o + 5),
++			(byte[])reader.GetValue(o + 6),
++			(byte[])reader.GetValue(o + 7));
++
+ 	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData, string partition) {
+ 		var text = Encoding.UTF8.GetString(linkData);
+ 		var at = text.IndexOf('@');
+@@ -208,13 +222,10 @@ partial class Streams {
+ 		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
+ 		var clientName = DenormalizeForClient(targetOriginalName, partition);
+ 
+-		if (IsStreamDeleted(command, targetName)) {
+-			return null;
+-		}
+-
+-		var lastVersion = GetStreamVersion(command, targetName);
+-		var (minVisible, softDeleted) = GetReadVisibility(command, targetName, lastVersion);
+-		if (softDeleted || eventNumber < minVisible || eventNumber > lastVersion) {
++		// One streams-row read for the target's deleted/version/visibility, mirroring the direct-read path
++		// (C1) — replaces the former IsStreamDeleted + GetStreamVersion + GetReadVisibility per-link trio.
++		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, targetName);
++		if (deleted || softDeleted || eventNumber < minVisible || eventNumber > lastVersion) {
+ 			return null;
+ 		}
+ 
+@@ -235,16 +246,65 @@ partial class Streams {
+ 			return null;
+ 		}
+ 
+-		return (
+-			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(clientName) },
+-			Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
+-			(ulong)reader.GetInt64(1),
+-			(ulong)reader.GetInt64(2),
+-			reader.GetString(3),
+-			reader.GetString(4),
+-			ReadCreatedUtc(reader, 5),
+-			(byte[])reader.GetValue(6),
+-			(byte[])reader.GetValue(7));
++		return ReadRecordedEvent(reader,
++			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(clientName) }, 0);
++	}
++
++	// The visibility floor of a target stream, computed inline from its materialized streams-row columns
++	// (version/max_count/truncate_before) so link resolution needs no per-link metadata lookup. SQLite's scalar
++	// MAX(...) is Postgres's GREATEST(...).
++	//
++	// This MUST stay equivalent to the C# floor in GetStreamReadState (Streams.Metadata.cs), which serves direct
++	// reads from the same columns: max(truncateBefore, lastVersion - maxCount + 1). The two are kept in sync by
++	// construction — the columns read here are materialized from that same metadata by MirrorMetadataToStreamRow,
++	// which also applies the matching $-prefixed-stream exemption — and verified by the projection vs direct-read
++	// visibility tests. Any change to one must change the other.
++	private string VisibilityFloorExpr =>
++		_backend == StorageBackend.Postgres
++			? "GREATEST(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)"
++			: "MAX(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)";
++
++	// Appended to a read query (after m.metadata) when resolveLinks is set: the link's target pointer, the target
++	// stream's client name, the target event columns, and a flag for whether the target is currently visible.
++	private string ResolutionColumns =>
++		$"""
++		 , m.link_target_position, ts.id_original,
++		   t.event_id, t.stream_version, t.position, t.type, t.content_type, t.created_utc, t.data, t.metadata,
++		   CASE WHEN t.position IS NOT NULL AND ts.deleted = 0 AND t.stream_version >= {VisibilityFloorExpr}
++		        THEN 1 ELSE 0 END
++		 """;
++
++	private const string ResolutionJoins =
++		"""
++		 LEFT JOIN messages t ON t.position = m.link_target_position
++		 LEFT JOIN streams ts ON ts.id_internal = t.stream_id_internal
++		 """;
++
++	// Build the response for a link row using the columns produced by ResolutionColumns, starting at ordinal `o`.
++	// Falls back to the per-link ResolveLink for rows with no materialized target pointer (un-backfilled history or
++	// user-authored links whose target was unknown at write time).
++	private ReadResp ResolveLinkRow(DbDataReader reader, int o, RecordedEvent link, string partition,
++		DbCommand resolveCommand) {
++		if (reader.IsDBNull(o)) {
++			return ConvertToResolvedReadResp(ResolveLink(resolveCommand, link.data, partition), link);
++		}
++
++		var targetVisible = reader.GetValue(o + 10) switch {
++			long l => l != 0,
++			int i => i != 0,
++			short s => s != 0,
++			_ => false
++		};
++		if (!targetVisible) {
++			return ConvertToResolvedReadResp(null, link);
++		}
++
++		// ResolutionColumns layout from ordinal o: [o] link_target_position, [o+1] target id_original,
++		// [o+2..o+9] the 8 event columns, [o+10] the visibility flag read above.
++		var target = ReadRecordedEvent(reader,
++			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(o + 1), partition)) },
++			o + 2);
++		return ConvertToResolvedReadResp(target, link);
+ 	}
+ 
+ 	private readonly record struct StreamName(string OriginalName, string HashedName) {
+@@ -295,19 +355,6 @@ partial class Streams {
+ 		}
+ 	}
+ 
+-	private bool IsStreamDeleted(DbCommand command, StreamName streamName) {
+-		command.CommandText = "SELECT deleted FROM streams WHERE id = @id";
+-		command.AddWithValue("@id", streamName.HashedName);
+-		var deleted = command.ExecuteScalarLogged(_logger) switch {
+-			long l => l != 0,
+-			int i => i != 0,
+-			short s => s != 0,
+-			_ => false
+-		};
+-		command.Parameters.Clear();
+-		return deleted;
+-	}
+-
+ 	private async IAsyncEnumerable<ReadResp> ReadStreamForwards(DbCommand command,
+ 		StreamIdentifier streamIdentifier, long start,
+ 		long count, long compatibility, bool resolveLinks, IEventFilter? filter, string partition,
+@@ -324,20 +371,20 @@ partial class Streams {
+ 			SetSearchPath(resolveConnection, partition);
+ 		}
+ 
+-		if (IsStreamDeleted(command, streamName)) {
++		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
++		if (deleted) {
+ 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+ 		}
+ 
+-		var lastVersion = GetStreamVersion(command, streamName);
+-		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
+ 		var requestedStart = start == -1 ? long.MaxValue : start;
+ 		var effectiveStart = Math.Max(requestedStart, minVisible);
+ 
+ 		var (optionalWhereClause, extraParameters) = Filter(filter);
+ 		command.CommandText =
+ 			$"""
+-			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
++			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
+ 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
++			 {(resolveLinks ? ResolutionJoins : "")}
+ 			 WHERE (s.id = @id AND m.stream_version >= @start){optionalWhereClause}
+ 			 ORDER BY m.stream_version
+ 			 LIMIT @count;
+@@ -365,19 +412,10 @@ partial class Streams {
+ 		}
+ 
+ 		while (reader.Read() && !ct.IsCancellationRequested) {
+-			RecordedEvent re = (
+-				streamIdentifier,
+-				Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
+-				(ulong)reader.GetInt64(1),
+-				(ulong)reader.GetInt64(2),
+-				reader.GetString(3),
+-				reader.GetString(4),
+-				ReadCreatedUtc(reader, 5),
+-				(byte[])reader.GetValue(6),
+-				(byte[])reader.GetValue(7));
++			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
+ 
+ 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
++				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
+ 				: ConvertToReadResp(re);
+ 
+ 			_activity.Writer.TryWrite(default);
+@@ -404,20 +442,19 @@ partial class Streams {
+ 			SetSearchPath(resolveConnection, partition);
+ 		}
+ 
+-		if (IsStreamDeleted(command, streamName)) {
++		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
++		if (deleted) {
+ 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+ 		}
+ 
+-		var lastVersion = GetStreamVersion(command, streamName);
+-		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
+-
+ 		var (optionalWhereClause, extraParameters) = Filter(filter);
+ 		command.CommandText =
+ 			$"""
+-			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
++			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
+ 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
++			 {(resolveLinks ? ResolutionJoins : "")}
+ 			 WHERE (s.id = @id AND m.stream_version <= @start AND m.stream_version >= @minVisible){optionalWhereClause}
+-			 ORDER BY stream_version DESC
++			 ORDER BY m.stream_version DESC
+ 			 LIMIT @count;
+ 			 """;
+ 		command.AddWithValue("@id", streamName.HashedName);
+@@ -440,19 +477,10 @@ partial class Streams {
+ 		}
+ 
+ 		while (reader.Read() && !ct.IsCancellationRequested) {
+-			RecordedEvent re = (
+-				streamIdentifier,
+-				Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
+-				(ulong)reader.GetInt64(1),
+-				(ulong)reader.GetInt64(2),
+-				reader.GetString(3),
+-				reader.GetString(4),
+-				ReadCreatedUtc(reader, 5),
+-				(byte[])reader.GetValue(6),
+-				(byte[])reader.GetValue(7));
++			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
+ 
+ 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
++				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
+ 				: ConvertToReadResp(re);
+ 
+ 			_activity.Writer.TryWrite(default);
+@@ -481,8 +509,9 @@ partial class Streams {
+ 		command.CommandText =
+ 			$"""
+ 			 SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
+-			        m.data, m.metadata
++			        m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
+ 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
++			 {(resolveLinks ? ResolutionJoins : "")}
+ 			 WHERE m.position >= @start{optionalWhereClause}
+ 			 ORDER BY m.position
+ 			 LIMIT @count;
+@@ -495,19 +524,11 @@ partial class Streams {
+ 		command.Parameters.Clear();
+ 
+ 		while (reader.Read() && !ct.IsCancellationRequested) {
+-			RecordedEvent re = (
+-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
+-				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
+-				(ulong)reader.GetInt64(2),
+-				(ulong)reader.GetInt64(3),
+-				reader.GetString(4),
+-				reader.GetString(5),
+-				ReadCreatedUtc(reader, 6),
+-				(byte[])reader.GetValue(7),
+-				(byte[])reader.GetValue(8));
++			var re = ReadRecordedEvent(reader,
++				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
+ 
+ 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
++				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)
+ 				: ConvertToReadResp(re);
+ 
+ 			_activity.Writer.TryWrite(default);
+@@ -532,8 +553,9 @@ partial class Streams {
+ 		command.CommandText =
+ 			$"""
+ 			 SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
+-			        m.data, m.metadata
++			        m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
+ 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
++			 {(resolveLinks ? ResolutionJoins : "")}
+ 			 WHERE m.position <= @start{optionalWhereClause}
+ 			 ORDER BY m.position DESC
+ 			 LIMIT @count;
+@@ -546,19 +568,11 @@ partial class Streams {
+ 		command.Parameters.Clear();
+ 
+ 		while (reader.Read() && !ct.IsCancellationRequested) {
+-			RecordedEvent re = (
+-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
+-				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
+-				(ulong)reader.GetInt64(2),
+-				(ulong)reader.GetInt64(3),
+-				reader.GetString(4),
+-				reader.GetString(5),
+-				ReadCreatedUtc(reader, 6),
+-				(byte[])reader.GetValue(7),
+-				(byte[])reader.GetValue(8));
++			var re = ReadRecordedEvent(reader,
++				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
+ 
+ 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
+-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
++				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)
+ 				: ConvertToReadResp(re);
+ 
+ 			_activity.Writer.TryWrite(default);
+diff --git a/src/Grpc/Streams.Storage.cs b/src/Grpc/Streams.Storage.cs
+index de566a3..a5c163b 100644
+--- a/src/Grpc/Streams.Storage.cs
++++ b/src/Grpc/Streams.Storage.cs
+@@ -56,7 +56,8 @@ partial class Streams {
+ 			    position                integer     NOT NULL DEFAULT -1,
+ 			    deleted                 integer     NOT NULL DEFAULT 0,
+ 			    max_age                 integer     NULL,
+-			    max_count               integer     NULL
++			    max_count               integer     NULL,
++			    truncate_before         integer     NULL
+ 			);
+ 
+ 			CREATE INDEX IF NOT EXISTS ix_id_original
+@@ -72,6 +73,7 @@ partial class Streams {
+ 			    content_type            text		NOT NULL CHECK (LENGTH(content_type) <= 128),
+ 			    data                    blob        NOT NULL,
+ 			    metadata                blob        NOT NULL,
++			    link_target_position    integer     NULL,
+ 			    FOREIGN KEY (stream_id_internal) REFERENCES streams (id_internal),
+ 			    UNIQUE (stream_id_internal, stream_version),
+ 			    UNIQUE (stream_id_internal, event_id)
+@@ -103,6 +105,7 @@ partial class Streams {
+ 			    deleted         smallint    NOT NULL DEFAULT 0,
+ 			    max_age         bigint      NULL,
+ 			    max_count       bigint      NULL,
++			    truncate_before bigint      NULL,
+ 			    CONSTRAINT uq_streams_id UNIQUE (id)
+ 			);
+ 
+@@ -118,6 +121,7 @@ partial class Streams {
+ 			    content_type        varchar(128) NOT NULL,
+ 			    data                bytea       NOT NULL,
+ 			    metadata            bytea       NOT NULL,
++			    link_target_position bigint     NULL,
+ 			    CONSTRAINT messages_pkey PRIMARY KEY (position),
+ 			    CONSTRAINT uq_messages_stream_version UNIQUE (stream_id_internal, stream_version),
+ 			    CONSTRAINT uq_messages_stream_event_id UNIQUE (stream_id_internal, event_id)
+@@ -125,6 +129,16 @@ partial class Streams {
+ 			""";
+ 		command.ExecuteNonQueryLogged(_logger);
+ 
++		// Drop the pre-link_target_position signature so the call below resolves unambiguously to the
++		// current definition rather than creating a second overload.
++		command.CommandText =
++			"""
++			DROP FUNCTION IF EXISTS streamstore_append_batch(
++			    bytea[], bigint[], bigint[], bigint[], text[], text[], text[], bytea[], bytea[],
++			    bigint[], bigint[], bigint[]);
++			""";
++		command.ExecuteNonQueryLogged(_logger);
++
+ 		command.CommandText =
+ 			"""
+ 			CREATE OR REPLACE FUNCTION streamstore_append_batch(
+@@ -137,6 +151,7 @@ partial class Streams {
+ 			    type text[],
+ 			    data bytea[],
+ 			    metadata bytea[],
++			    link_target_position bigint[],
+ 			    update_stream_id bigint[],
+ 			    update_version bigint[],
+ 			    update_msg_position bigint[]
+@@ -148,17 +163,17 @@ partial class Streams {
+ 			BEGIN
+ 			    INSERT INTO messages (
+ 			        event_id, stream_id_internal, stream_version, position,
+-			        created_utc, content_type, type, data, metadata
++			        created_utc, content_type, type, data, metadata, link_target_position
+ 			    )
+ 			    SELECT
+ 			        t.event_id, t.stream_id_internal, t.stream_version, t.msg_position,
+-			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata
++			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata, t.link_target_position
+ 			    FROM unnest(
+ 			        event_id, stream_id_internal, stream_version, msg_position,
+-			        created_utc, content_type, type, data, metadata
++			        created_utc, content_type, type, data, metadata, link_target_position
+ 			    ) AS t(
+ 			        event_id, stream_id_internal, stream_version, msg_position,
+-			        created_utc, content_type, type, data, metadata
++			        created_utc, content_type, type, data, metadata, link_target_position
+ 			    );
+ 
+ 			    UPDATE streams s
+diff --git a/src/Grpc/Streams.WriteCache.cs b/src/Grpc/Streams.WriteCache.cs
+index dc873fe..36b7fd9 100644
+--- a/src/Grpc/Streams.WriteCache.cs
++++ b/src/Grpc/Streams.WriteCache.cs
+@@ -24,12 +24,12 @@ partial class Streams {
+ 		}
+ 	}
+ 
+-	private static Dictionary<string, StreamHeaderCacheEntry> SnapshotStreamHeaderCache(PartitionWriter writer) =>
+-		writer.SnapshotHeaders();
++	// Header-cache rollback scope used by AppendToStreamCore: open before an append, then roll back to revert
++	// the entries the append speculatively touched. Replaces a full-cache snapshot/restore (O(cache size) per
++	// append) with O(touched entries). See PartitionWriter for the mechanism.
++	private static void BeginStreamHeaderCacheScope(PartitionWriter writer) => writer.BeginCacheScope();
+ 
+-	private static void RestoreStreamHeaderCache(PartitionWriter writer,
+-		Dictionary<string, StreamHeaderCacheEntry> snapshot) =>
+-		writer.RestoreHeaders(snapshot);
++	private static void RollbackStreamHeaderCacheScope(PartitionWriter writer) => writer.RollbackCacheScope();
+ 
+ 	// Test hooks for the soft-delete metastream + header-cache invariants (soft_delete_metastream_diagnostics).
+ 	// They run on the default backend, so they inspect the public writer's cache.
+diff --git a/src/Grpc/Streams.cs b/src/Grpc/Streams.cs
+index 2120565..550b9c6 100644
+--- a/src/Grpc/Streams.cs
++++ b/src/Grpc/Streams.cs
+@@ -15,6 +15,7 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
+ 	private const string CategoryNamespace = "B1F3E8C7-9F2B-4C1A-9C0B-5D2E6F8A9C3D";
+ 
+ 	private readonly StorageBackend _backend;
++	private readonly int _headerCacheCapacity;
+ 	private readonly ILogger<Streams> _logger;
+ 	private readonly ISystemClock _systemClock;
+ 	private readonly int _maxAppendSize;
+@@ -56,6 +57,7 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
+ 		_maxAppendSize = maxAppendSize;
+ 		_maxEventSize = maxEventSize;
+ 		_backend = storage.Backend;
++		_headerCacheCapacity = storage.HeaderCacheCapacity;
+ 
+ 		switch (storage.Backend) {
+ 			case StorageBackend.Sqlite: {
+@@ -145,7 +147,8 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
+ 			InitializeSqliteSchema(connection);
+ 		}
+ 
+-		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition, _cts.Token);
++		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition,
++			_headerCacheCapacity, _cts.Token);
+ 		writer.Start();
+ 		return writer;
+ 	}
+@@ -154,11 +157,31 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
+ 		var connection = new SqliteConnection(readConnectionString);
+ 		connection.Open();
+ 		connection.CreateFunction<string, string, bool>("regexp",
+-			(pattern, input) => input is not null && pattern is not null
+-			                     && System.Text.RegularExpressions.Regex.IsMatch(input, pattern));
++			(pattern, input) => input is not null && pattern is not null && GetCachedRegex(pattern).IsMatch(input));
+ 		return connection;
+ 	};
+ 
++	// The SQLite REGEXP scalar function fires once per scanned row, so compiling the pattern inside it (the prior
++	// behavior) recompiled the regex for every row of a regex-filtered read. Cache compiled regexes by pattern;
++	// cap the cache so arbitrary client filter patterns can't grow it without bound (overflow patterns still work,
++	// just uncached).
++	private const int SqliteRegexCacheCap = 256;
++
++	private static readonly ConcurrentDictionary<string, System.Text.RegularExpressions.Regex> SqliteRegexCache = new();
++
++	private static System.Text.RegularExpressions.Regex GetCachedRegex(string pattern) {
++		if (SqliteRegexCache.TryGetValue(pattern, out var cached)) {
++			return cached;
++		}
++
++		var regex = new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.Compiled);
++		if (SqliteRegexCache.Count < SqliteRegexCacheCap) {
++			SqliteRegexCache.TryAdd(pattern, regex);
++		}
++
++		return regex;
++	}
++
+ 	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
+ 		try {
+ 			switch (message) {
+diff --git a/tests/API/Grpc/InProcessStreamsHarness.cs b/tests/API/Grpc/InProcessStreamsHarness.cs
+index 7daa445..c46398b 100644
+--- a/tests/API/Grpc/InProcessStreamsHarness.cs
++++ b/tests/API/Grpc/InProcessStreamsHarness.cs
+@@ -31,16 +31,19 @@ internal sealed class InProcessStreamsHarness : IDisposable {
+ 
+ 	public Grpc.Streams Streams { get; }
+ 
+-	public InProcessStreamsHarness() {
++	public InProcessStreamsHarness(int headerCacheCapacity = Grpc.StorageOptions.DefaultHeaderCacheCapacity) {
+ 		if (_backend == Grpc.StorageBackend.Postgres) {
+ 			_adminConnectionString = PostgresAdminConnection.Require();
+ 			(_connectionString, _databaseName) =
+ 				PostgresTestDatabase.CreateUniqueAsync(_adminConnectionString).GetAwaiter().GetResult();
+-			Streams = new Grpc.Streams(Grpc.StorageOptions.ForPostgres(_connectionString),
++			Streams = new Grpc.Streams(
++				Grpc.StorageOptions.ForPostgres(_connectionString, headerCacheCapacity: headerCacheCapacity),
+ 				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+ 		} else {
+ 			_file = new FileInfo(Path.GetTempFileName());
+-			Streams = new Grpc.Streams(_file, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
++			Streams = new Grpc.Streams(
++				Grpc.StorageOptions.ForSqlite(_file, headerCacheCapacity: headerCacheCapacity),
++				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+ 		}
+ 	}
+ 
+diff --git a/tests/API/Grpc/append_header_cache_rollback.cs b/tests/API/Grpc/append_header_cache_rollback.cs
+new file mode 100644
+index 0000000..b8a1774
+--- /dev/null
++++ b/tests/API/Grpc/append_header_cache_rollback.cs
+@@ -0,0 +1,127 @@
++using KurrentDB.Client;
++using PowerModels.Persistence.Streams;
++
++namespace PowerModels.Persistence;
++
++// Invariants for the write-loop header-cache rollback (H1): an append that conflicts (or otherwise fails)
++// must leave the in-memory stream-header cache exactly as it was before the attempt — speculative entries it
++// inserted on cache misses are reverted, and entries that already existed are untouched. This pins the
++// behavior of the scoped undo log that replaced the per-append full-cache snapshot/restore. Runs on whichever
++// backend the shell targets (the harness honors StorageTarget).
++public sealed class append_header_cache_rollback : IDisposable {
++	private const int NoStream = -1;
++	private const int A = 1;
++	private const int B = 2;
++
++	private readonly InProcessStreamsHarness _harness = new();
++
++	[Fact]
++	public async Task conflicting_append_to_new_stream_rolls_back_speculative_cache_insert() {
++		const string existing = "cart-1";
++		const string fresh = "order-99";
++
++		// Seed an unrelated stream so the cache is non-empty; the fresh stream has never been touched.
++		await _harness.AppendAsync(existing, NoStream, A, B);
++		Assert.False(_harness.TryGetHeaderCacheVersion(fresh, out _));
++
++		// Wrong expected version on a never-existent stream: the append fetches/creates the header (a cache
++		// miss that speculatively inserts it), then detects the conflict and rolls back.
++		var response = await _harness.AppendAsync(fresh, expectedVersion: 5, A);
++		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
++
++		// The speculative header insert must be gone from the cache, and the rolled-back transaction must have
++		// left no streams row behind either.
++		Assert.False(_harness.TryGetHeaderCacheVersion(fresh, out _));
++		Assert.Null(_harness.QueryStreamVersionByOriginalName(fresh));
++	}
++
++	[Fact]
++	public async Task conflicting_append_leaves_existing_cached_headers_intact() {
++		const string stream = "cart-7";
++
++		await _harness.AppendAsync(stream, NoStream, A, B);
++		Assert.True(_harness.TryGetHeaderCacheVersion(stream, out var versionBefore));
++		Assert.Equal(1, versionBefore);
++
++		// A conflicting append against the already-cached stream must not corrupt or drop its header.
++		var response = await _harness.AppendAsync(stream, expectedVersion: 0, A);
++		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
++
++		Assert.True(_harness.TryGetHeaderCacheVersion(stream, out var versionAfter));
++		Assert.Equal(versionBefore, versionAfter);
++	}
++
++	[Fact]
++	public async Task append_succeeds_after_a_conflicting_attempt_was_rolled_back() {
++		const string fresh = "order-123";
++
++		var conflict = await _harness.AppendAsync(fresh, expectedVersion: 5, A);
++		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, conflict.ResultCase);
++
++		// The rollback must not have left a poisoned cache/DB entry: a correct NoStream append now creates it.
++		var success = await _harness.AppendAsync(fresh, NoStream, A, B);
++		Assert.Equal(AppendResp.ResultOneofCase.Success, success.ResultCase);
++		Assert.Equal(1ul, success.Success.CurrentRevision);
++
++		var events = await _harness.ReadStreamAsync(fresh);
++		Assert.Equal(2, events.Count);
++	}
++
++	public void Dispose() => _harness.Dispose();
++}
++
++// Invariants for the bounded LRU that backs the header cache (H1, memory half): a small-capacity writer
++// evicts least-recently-used headers instead of growing without bound, evicted entries are correctness-safe
++// (they reload from the DB so reads/appends stay correct), and a recently-used header survives eviction
++// pressure. Runs on whichever backend the shell targets.
++public sealed class header_cache_eviction : IDisposable {
++	private const int NoStream = -1;
++
++	// Capacity 4 is below the number of distinct header keys a few appends create (each user stream also
++	// touches its $et-<type> index stream, and dashed names a $ce-<category> stream), forcing eviction.
++	private readonly InProcessStreamsHarness _harness = new(headerCacheCapacity: 4);
++
++	// A label is both the event id and payload, and the shared $et-/$ce- index streams dedupe by an id
++	// derived from the user event id — so every appended event must carry a globally unique label.
++	private int _nextLabel;
++	private int NextLabel() => ++_nextLabel;
++
++	[Fact]
++	public async Task evicted_stream_header_still_reads_and_appends_correctly() {
++		// Append to many distinct streams so the early ones are evicted from the 4-entry cache.
++		for (var i = 0; i < 20; i++) {
++			var response = await _harness.AppendAsync($"evict-{i}", NoStream, NextLabel(), NextLabel());
++			Assert.Equal(AppendResp.ResultOneofCase.Success, response.ResultCase);
++		}
++
++		// The first stream's header was certainly evicted, yet its data is intact (read reloads from the DB)...
++		var events = await _harness.ReadStreamAsync("evict-0");
++		Assert.Equal(2, events.Count);
++
++		// ...and a correct expected-version append to it still succeeds (the header reloads, not stale/missing).
++		var append = await _harness.AppendAsync("evict-0", 1, NextLabel());
++		Assert.Equal(AppendResp.ResultOneofCase.Success, append.ResultCase);
++		Assert.Equal(2ul, append.Success.CurrentRevision);
++
++		// A wrong expected version on the evicted-then-reloaded stream is still correctly rejected.
++		var conflict = await _harness.AppendAsync("evict-0", 0, NextLabel());
++		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, conflict.ResultCase);
++	}
++
++	[Fact]
++	public async Task recently_used_header_survives_eviction_pressure() {
++		await _harness.AppendAsync("hot", NoStream, NextLabel());
++
++		// Keep "hot" recently used while churning other streams through the small cache.
++		for (var i = 0; i < 20; i++) {
++			await _harness.AppendAsync($"cold-{i}", NoStream, NextLabel());
++			var hot = await _harness.AppendAsync("hot", i, NextLabel()); // touches "hot" each round, keeping it warm
++			Assert.Equal(AppendResp.ResultOneofCase.Success, hot.ResultCase);
++		}
++
++		Assert.True(_harness.TryGetHeaderCacheVersion("hot", out var version));
++		Assert.Equal(20, version);
++	}
++
++	public void Dispose() => _harness.Dispose();
++}
+diff --git a/tests/API/Grpc/category_and_event_type_reads_respect_source_visibility.cs b/tests/API/Grpc/category_and_event_type_reads_respect_source_visibility.cs
+new file mode 100644
+index 0000000..5a5f1c9
+--- /dev/null
++++ b/tests/API/Grpc/category_and_event_type_reads_respect_source_visibility.cs
+@@ -0,0 +1,175 @@
++using KurrentDB.Client;
++
++namespace PowerModels.Persistence;
++
++// Exercises the materialized-visibility self-join that resolves $ce-/$et- links in a single query. These links
++// are written synchronously by StreamStore and carry a link_target_position pointer; resolution joins the target
++// event and filters by the source stream's materialized floor (deleted/max_count/truncate_before). The behaviour
++// is StreamStore-specific (KurrentDB's projections are asynchronous and its trim semantics differ), so the
++// external target is skipped.
++[Trait("Category", "Network")]
++public class category_and_event_type_reads_respect_source_visibility : ESDBClientFixture {
++	protected override Task Given() => Task.CompletedTask;
++	protected override Task When() => Task.CompletedTask;
++
++	private static string UniqueType() => $"vis-{Guid.NewGuid():N}";
++
++	[Fact]
++	public async Task event_type_read_resolves_links_to_their_source_events() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var stream = $"{GetStreamName()}-{Guid.NewGuid():N}";
++		var events = CreateTestEvents(3, type: type).ToArray();
++		await Client.AppendToStreamAsync(stream, StreamState.Any, events);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$et-{type}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		Assert.Equal(3, resolved.Length);
++		Assert.All(resolved, e => Assert.NotNull(e.Event));
++		Assert.All(resolved, e => Assert.True(e.IsResolved));
++		Assert.All(resolved, e => Assert.Equal(stream, e.Event.EventStreamId));
++		Assert.Equal(events.Select(e => e.EventId), resolved.Select(e => e.Event.EventId));
++	}
++
++	[Fact]
++	public async Task max_count_on_source_hides_trimmed_events_from_event_type_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var stream = $"{GetStreamName()}-{Guid.NewGuid():N}";
++
++		await Client.SetStreamMetadataAsync(stream, StreamState.NoStream, new StreamMetadata(maxCount: 2));
++		var events = CreateTestEvents(5, type: type).ToArray();
++		await Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$et-{type}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		// Every link is present (the $et stream itself is untrimmed), but only the last two source events remain
++		// visible under max_count=2, so only those resolve to a target.
++		Assert.Equal(5, resolved.Length);
++		var visible = resolved.Where(e => e.Event != null).ToArray();
++		Assert.Equal(2, visible.Length);
++		Assert.Equal(events.Skip(3).Select(e => e.EventId), visible.Select(e => e.Event.EventId));
++	}
++
++	[Fact]
++	public async Task truncate_before_on_source_hides_events_from_category_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var categorySuffix = Guid.NewGuid().ToString("N")[..12];
++		// LastIndexOf('-') keys the category, so "<name>.<method>-things-<suffix>" → "$ce-<name>.<method>-things".
++		var stream = $"{GetStreamName()}-things-{categorySuffix}";
++		var category = $"{GetStreamName()}-things";
++
++		var events = CreateTestEvents(4, type: type).ToArray();
++		await Client.AppendToStreamAsync(stream, StreamState.NoStream, events);
++		await Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(truncateBefore: 2));
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$ce-{category}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		Assert.Equal(4, resolved.Length);
++		var visible = resolved.Where(e => e.Event != null).ToArray();
++		Assert.Equal(2, visible.Length);
++		Assert.Equal(events.Skip(2).Select(e => e.EventId), visible.Select(e => e.Event.EventId));
++	}
++
++	[Fact]
++	public async Task tombstoned_source_is_hidden_from_event_type_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var stream = $"{GetStreamName()}-{Guid.NewGuid():N}";
++		await Client.AppendToStreamAsync(stream, StreamState.Any, CreateTestEvents(3, type: type));
++
++		await Client.TombstoneAsync(stream, StreamState.Any);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$et-{type}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		Assert.Equal(3, resolved.Length);
++		Assert.All(resolved, e => Assert.Null(e.Event));
++		Assert.All(resolved, e => Assert.False(e.IsResolved));
++	}
++
++	[Fact]
++	public async Task soft_deleted_source_is_hidden_from_event_type_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var stream = $"{GetStreamName()}-{Guid.NewGuid():N}";
++		await Client.AppendToStreamAsync(stream, StreamState.Any, CreateTestEvents(3, type: type));
++
++		await Client.DeleteAsync(stream, StreamState.Any);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$et-{type}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		// The links survive the soft delete, but the source events sit below the truncate-before sentinel, so none
++		// resolve.
++		Assert.Equal(3, resolved.Length);
++		Assert.All(resolved, e => Assert.Null(e.Event));
++		Assert.All(resolved, e => Assert.False(e.IsResolved));
++	}
++
++	[Fact]
++	public async Task max_count_on_system_source_does_not_trim_event_type_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		// $-prefixed streams are exempt from $maxCount/$tb trimming on direct reads (GetReadVisibility), so link
++		// resolution must not trim them either — otherwise the projection and a direct read disagree.
++		var type = UniqueType();
++		var stream = $"$vissys-{Guid.NewGuid():N}";
++
++		await Client.SetStreamMetadataAsync(stream, StreamState.NoStream, new StreamMetadata(maxCount: 1),
++			userCredentials: TestCredentials.Root);
++		var events = CreateTestEvents(3, type: type).ToArray();
++		await Client.AppendToStreamAsync(stream, StreamState.NoStream, events,
++			userCredentials: TestCredentials.Root);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$et-{type}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		Assert.Equal(3, resolved.Length);
++		Assert.All(resolved, e => Assert.NotNull(e.Event));
++	}
++
++	[Fact]
++	public async Task soft_deleted_source_is_hidden_from_category_read() {
++		if (UsesExternalTarget) {
++			return;
++		}
++
++		var type = UniqueType();
++		var categorySuffix = Guid.NewGuid().ToString("N")[..12];
++		var stream = $"{GetStreamName()}-things-{categorySuffix}";
++		var category = $"{GetStreamName()}-things";
++
++		await Client.AppendToStreamAsync(stream, StreamState.Any, CreateTestEvents(3, type: type));
++
++		await Client.DeleteAsync(stream, StreamState.Any);
++
++		var resolved = await Client.ReadStreamAsync(Direction.Forwards, $"$ce-{category}", StreamPosition.Start, 100,
++			resolveLinkTos: true, userCredentials: TestCredentials.Root).ToArrayAsync();
++
++		Assert.Equal(3, resolved.Length);
++		Assert.All(resolved, e => Assert.Null(e.Event));
++		Assert.All(resolved, e => Assert.False(e.IsResolved));
++	}
++}

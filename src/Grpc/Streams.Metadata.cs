@@ -73,24 +73,53 @@ partial class Streams {
 	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
 		GetTruncateBefore(command, streamName) == Constants.Streams.DeletedStreamTruncateBefore;
 
-	// Direct-read visibility floor. MUST stay equivalent to the SQL VisibilityFloorExpr (Streams.Read.cs) used for
-	// link resolution, including the $-prefixed-stream exemption below — see the note there.
-	private (long MinVisible, bool SoftDeleted) GetReadVisibility(DbCommand command, StreamName streamName,
-		long lastVersion) {
-		if (streamName.OriginalName.StartsWith('$')) {
-			return (0, false);
+	// Single-query read state for the read paths: the hard-deleted flag, last version, and the visibility floor /
+	// soft-delete flag — all from the stream's own materialized row (version/deleted/max_count/truncate_before).
+	// This replaced the former three-lookup sequence (a deleted check + a version check + a visibility lookup that
+	// joined + sorted + JSON-parsed the metastream on every read). The max_count/truncate_before columns are the
+	// same ones the link-resolution self-join trusts (VisibilityFloorExpr, Streams.Read.cs), kept in sync by
+	// MirrorMetadataToStreamRow.
+	//
+	// The floor math here is the canonical C# visibility floor and MUST stay equivalent to the SQL
+	// VisibilityFloorExpr (Streams.Read.cs), including the $-prefixed-stream exemption — see the note there.
+	private (long Version, bool Deleted, long MinVisible, bool SoftDeleted) GetStreamReadState(
+		DbCommand command, StreamName streamName) {
+		command.Parameters.Clear();
+		command.CommandText = "SELECT version, deleted, max_count, truncate_before FROM streams WHERE id = @id;";
+		command.AddWithValue("@id", streamName.HashedName);
+
+		long version = -1;
+		var deleted = false;
+		long? maxCount = null;
+		long? truncateBefore = null;
+
+		using (var reader = command.ExecuteReaderLogged(_logger)) {
+			if (reader.Read()) {
+				version = reader.GetInt64(0);
+				// deleted is smallint on Postgres, integer on SQLite — read provider-agnostically.
+				deleted = reader.GetValue(1) switch {
+					long l => l != 0,
+					int i => i != 0,
+					short s => s != 0,
+					_ => false
+				};
+				maxCount = reader.IsDBNull(2) ? null : reader.GetInt64(2);
+				truncateBefore = reader.IsDBNull(3) ? null : reader.GetInt64(3);
+			}
 		}
 
-		var json = GetLatestMetadataJson(command, streamName);
-		var truncateBefore = ReadMetadataLong(json, Constants.MetadataKeys.TruncateBefore) ?? 0;
-		var maxCount = ReadMetadataLong(json, Constants.MetadataKeys.MaxCount) ?? -1;
+		command.Parameters.Clear();
 
-		var minByCount = maxCount > 0 && lastVersion >= 0
-			? Math.Max(0, lastVersion - maxCount + 1)
-			: 0;
+		// $-prefixed system streams are exempt from $maxCount/$tb trimming; their materialized columns are left NULL
+		// by MirrorMetadataToStreamRow, so this early return keeps their floor at 0 (matching the SQL exemption).
+		if (streamName.OriginalName.StartsWith('$')) {
+			return (version, deleted, 0, false);
+		}
 
-		return (Math.Max(truncateBefore, minByCount),
-			truncateBefore == Constants.Streams.DeletedStreamTruncateBefore);
+		var tb = truncateBefore ?? 0;
+		var mc = maxCount ?? -1;
+		var minByCount = mc > 0 && version >= 0 ? Math.Max(0, version - mc + 1) : 0;
+		return (version, deleted, Math.Max(tb, minByCount), tb == Constants.Streams.DeletedStreamTruncateBefore);
 	}
 
 	// Materialize the visibility-relevant metadata ($maxCount/$tb) onto the original stream's row so reads can
@@ -98,7 +127,7 @@ partial class Streams {
 	// per-read metadata lookup. Called whenever a $metadata event is written for a stream.
 	private void MirrorMetadataToStreamRow(DbCommand command, StreamName originalStream, byte[]? metadataJson) {
 		// System streams ($-prefixed) are exempt from $maxCount/$tb trimming on the read side (see the early return
-		// in GetReadVisibility), so never materialize a floor for them — leaving the columns NULL keeps the
+		// in GetStreamReadState), so never materialize a floor for them — leaving the columns NULL keeps the
 		// link-resolution floor (VisibilityFloorExpr) at 0, matching direct reads.
 		if (originalStream.OriginalName.StartsWith('$')) {
 			return;

@@ -59,7 +59,7 @@ partial class Streams {
 		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
-		var cacheSnapshot = SnapshotStreamHeaderCache(writer);
+		BeginStreamHeaderCacheScope(writer);
 		try {
 			var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
 
@@ -93,7 +93,7 @@ partial class Streams {
 				}
 
 				if (!VersionSatisfied(revision)) {
-					RestoreStreamHeaderCache(writer, cacheSnapshot);
+					RollbackStreamHeaderCacheScope(writer);
 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
 				}
 			}
@@ -152,7 +152,7 @@ partial class Streams {
 			transaction.Commit();
 			CommitWritePosition(writer, position);
 
-			RestoreStreamHeaderCache(writer, cacheSnapshot);
+			RollbackStreamHeaderCacheScope(writer);
 			foreach (var (hashed, entry) in plan.UpdatedHeaders) {
 				writer.PutHeader(hashed, entry);
 			}
@@ -167,7 +167,7 @@ partial class Streams {
 				}
 			};
 		} catch {
-			RestoreStreamHeaderCache(writer, cacheSnapshot);
+			RollbackStreamHeaderCacheScope(writer);
 			throw;
 		}
 	}
