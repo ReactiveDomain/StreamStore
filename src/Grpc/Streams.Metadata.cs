@@ -73,6 +73,8 @@ partial class Streams {
 	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
 		GetTruncateBefore(command, streamName) == Constants.Streams.DeletedStreamTruncateBefore;
 
+	// Direct-read visibility floor. MUST stay equivalent to the SQL VisibilityFloorExpr (Streams.Read.cs) used for
+	// link resolution, including the $-prefixed-stream exemption below — see the note there.
 	private (long MinVisible, bool SoftDeleted) GetReadVisibility(DbCommand command, StreamName streamName,
 		long lastVersion) {
 		if (streamName.OriginalName.StartsWith('$')) {
@@ -89,6 +91,43 @@ partial class Streams {
 
 		return (Math.Max(truncateBefore, minByCount),
 			truncateBefore == Constants.Streams.DeletedStreamTruncateBefore);
+	}
+
+	// Materialize the visibility-relevant metadata ($maxCount/$tb) onto the original stream's row so reads can
+	// compute the visibility floor inline (and link resolution can filter via a self-join) instead of issuing a
+	// per-read metadata lookup. Called whenever a $metadata event is written for a stream.
+	private void MirrorMetadataToStreamRow(DbCommand command, StreamName originalStream, byte[]? metadataJson) {
+		// System streams ($-prefixed) are exempt from $maxCount/$tb trimming on the read side (see the early return
+		// in GetReadVisibility), so never materialize a floor for them — leaving the columns NULL keeps the
+		// link-resolution floor (VisibilityFloorExpr) at 0, matching direct reads.
+		if (originalStream.OriginalName.StartsWith('$')) {
+			return;
+		}
+
+		var maxCount = ReadMetadataLong(metadataJson, Constants.MetadataKeys.MaxCount);
+		var truncateBefore = ReadMetadataLong(metadataJson, Constants.MetadataKeys.TruncateBefore);
+
+		command.Parameters.Clear();
+		command.CommandText = "UPDATE streams SET max_count = @maxCount, truncate_before = @truncateBefore WHERE id = @id;";
+		command.AddWithValue("@maxCount", maxCount);
+		command.AddWithValue("@truncateBefore", truncateBefore);
+		command.AddWithValue("@id", originalStream.HashedName);
+		var affected = command.ExecuteNonQueryLogged(_logger);
+		command.Parameters.Clear();
+
+		if (affected == 0) {
+			// Metadata can be set before the stream itself exists (e.g. SetStreamMetadata with NoStream). Create a
+			// placeholder header row carrying the visibility columns; it has version -1, identical to a stream that
+			// has a metastream but no events yet, and a later append's SELECT-then-INSERT header lookup reuses it.
+			command.CommandText =
+				"INSERT INTO streams (id, id_original, max_count, truncate_before) VALUES (@id, @idOriginal, @maxCount, @truncateBefore);";
+			command.AddWithValue("@id", originalStream.HashedName);
+			command.AddWithValue("@idOriginal", originalStream.OriginalName);
+			command.AddWithValue("@maxCount", maxCount);
+			command.AddWithValue("@truncateBefore", truncateBefore);
+			command.ExecuteNonQueryLogged(_logger);
+			command.Parameters.Clear();
+		}
 	}
 
 	private static byte[] BuildSoftDeleteMetadata() =>
@@ -144,6 +183,8 @@ partial class Streams {
 
 		command.ExecuteNonQueryLogged(_logger);
 		command.Parameters.Clear();
+
+		MirrorMetadataToStreamRow(command, OriginalStreamOf(metastream), data);
 
 		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, deleted));
 	}

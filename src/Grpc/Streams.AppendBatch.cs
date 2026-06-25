@@ -23,6 +23,7 @@ partial class Streams {
 		public required List<string> Types { get; init; }
 		public required List<byte[]> Data { get; init; }
 		public required List<byte[]> Metadata { get; init; }
+		public required List<long?> LinkTargetPositions { get; init; }
 		public required List<long> UpdateStreamIds { get; init; }
 		public required List<long> UpdateVersions { get; init; }
 		public required List<long> UpdatePositions { get; init; }
@@ -130,6 +131,24 @@ partial class Streams {
 				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
 			}
 
+			// A client writing $metadata directly to a metastream goes through the batch above (not
+			// WriteMetadataEvent), so mirror the resulting visibility metadata onto the original stream's row here.
+			// The softDeletedMeta branch already mirrored via WriteMetadataEvent, so skip it to avoid a double write;
+			// and reuse the just-written metadata bytes from the batch rather than re-reading them from the DB.
+			if (IsMetastream(streamName) && !softDeletedMeta) {
+				byte[]? latestMetadata = null;
+				for (var i = events.Count - 1; i >= 0; i--) {
+					if (events[i].eventType == Constants.EventTypes.StreamMetadata) {
+						latestMetadata = events[i].data;
+						break;
+					}
+				}
+
+				if (latestMetadata is not null) {
+					MirrorMetadataToStreamRow(command, OriginalStreamOf(streamName), latestMetadata);
+				}
+			}
+
 			transaction.Commit();
 			CommitWritePosition(writer, position);
 
@@ -175,6 +194,7 @@ partial class Streams {
 		var types = new List<string>();
 		var dataList = new List<byte[]>();
 		var metadataList = new List<byte[]>();
+		var linkTargetPositions = new List<long?>();
 
 		var streamFinalVersion = new Dictionary<long, long>();
 		var streamFinalPosition = new Dictionary<long, long>();
@@ -226,17 +246,18 @@ partial class Streams {
 					var userPosition = ++position;
 
 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
-						dataList, metadataList,
+						dataList, metadataList, linkTargetPositions,
 						eventId.ToGuid().ToByteArray(), streamIdInternal, userRevision, userPosition, createdUtc,
-						contentType, eventType, data, metadata);
+						contentType, eventType, data, metadata, null);
 
 					var etRevision = eventTypeVersionInternal + 1;
 					var etPosition = ++position;
 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
-						dataList, metadataList,
+						dataList, metadataList, linkTargetPositions,
 						eventTypeEventId.ToByteArray(), eventTypeStreamIdInternal, etRevision, etPosition, createdUtc,
 						Constants.Metadata.ContentTypes.ApplicationOctetStream, Constants.EventTypes.LinkTo,
-						Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>());
+						Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>(),
+						userPosition);
 
 					batchOverlay[eventTypeStreamName.HashedName] =
 						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, false);
@@ -247,11 +268,12 @@ partial class Streams {
 						var ceRevision = ++categoryVersion;
 						var cePosition = ++position;
 						AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
-							dataList, metadataList,
+							dataList, metadataList, linkTargetPositions,
 							categoryEventId.ToByteArray(), categoryStreamIdInternal, ceRevision, cePosition,
 							createdUtc,
 							Constants.Metadata.ContentTypes.ApplicationOctetStream, Constants.EventTypes.LinkTo,
-							Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>());
+							Encoding.UTF8.GetBytes($"{userRevision}@{streamName.OriginalName}"), Array.Empty<byte>(),
+							userPosition);
 
 						streamFinalVersion[categoryStreamIdInternal] = ceRevision;
 						streamFinalPosition[categoryStreamIdInternal] = cePosition;
@@ -294,6 +316,7 @@ partial class Streams {
 			Types = types,
 			Data = dataList,
 			Metadata = metadataList,
+			LinkTargetPositions = linkTargetPositions,
 			UpdateStreamIds = updateStreamIds,
 			UpdateVersions = updateVersions,
 			UpdatePositions = updatePositions,
@@ -306,9 +329,9 @@ partial class Streams {
 	private static void AddRow(
 		List<byte[]> eventIds, List<long> streamIds, List<long> streamVersions, List<long> positions,
 		List<string> createdUtcList, List<string> contentTypes, List<string> types, List<byte[]> dataList,
-		List<byte[]> metadataList,
+		List<byte[]> metadataList, List<long?> linkTargetPositions,
 		byte[] eventId, long streamIdInternal, long streamVersion, long rowPosition, string createdUtc,
-		string contentType, string type, byte[] data, byte[] metadata) {
+		string contentType, string type, byte[] data, byte[] metadata, long? linkTargetPosition) {
 		eventIds.Add(eventId);
 		streamIds.Add(streamIdInternal);
 		streamVersions.Add(streamVersion);
@@ -318,6 +341,7 @@ partial class Streams {
 		types.Add(type);
 		dataList.Add(data);
 		metadataList.Add(metadata);
+		linkTargetPositions.Add(linkTargetPosition);
 	}
 
 	private void ExecutePostgresAppendBatch(DbCommand command, AppendBatchPlan plan) {
@@ -326,7 +350,7 @@ partial class Streams {
 			"""
 			SELECT streamstore_append_batch(
 			    @event_id, @stream_id_internal, @stream_version, @msg_position,
-			    @created_utc, @content_type, @type, @data, @metadata,
+			    @created_utc, @content_type, @type, @data, @metadata, @link_target_position,
 			    @update_stream_id, @update_version, @update_msg_position);
 			""";
 
@@ -357,6 +381,9 @@ partial class Streams {
 		command.Parameters.Add(new NpgsqlParameter("metadata", NpgsqlDbType.Bytea | NpgsqlDbType.Array) {
 			Value = plan.Metadata.ToArray()
 		});
+		command.Parameters.Add(new NpgsqlParameter("link_target_position", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
+			Value = plan.LinkTargetPositions.ToArray()
+		});
 		command.Parameters.Add(new NpgsqlParameter("update_stream_id", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
 			Value = plan.UpdateStreamIds.ToArray()
 		});
@@ -381,9 +408,9 @@ partial class Streams {
 		}
 	}
 
-	// SQLite caps bound parameters per statement (SQLITE_MAX_VARIABLE_NUMBER). At 9 params/row a single
+	// SQLite caps bound parameters per statement (SQLITE_MAX_VARIABLE_NUMBER). At 10 params/row a single
 	// INSERT would overflow for large appends, so the rows are chunked across multiple INSERTs inside the
-	// one append transaction. 500 rows (4500 params) stays well under the limit on any supported SQLite.
+	// one append transaction. 500 rows (5000 params) stays well under the limit on any supported SQLite.
 	private const int SqliteInsertRowsPerStatement = 500;
 
 	private void ExecuteSqliteAppendBatch(DbCommand command, AppendBatchPlan plan) {
@@ -402,14 +429,14 @@ partial class Streams {
 				}
 
 				values.Append(
-					$"(@eventId{i}, @streamId{i}, @position{i}, @streamVersion{i}, @createdUtc{i}, @contentType{i}, @type{i}, @data{i}, @metadata{i})");
+					$"(@eventId{i}, @streamId{i}, @position{i}, @streamVersion{i}, @createdUtc{i}, @contentType{i}, @type{i}, @data{i}, @metadata{i}, @linkTarget{i})");
 			}
 
 			command.Parameters.Clear();
 			command.CommandText =
 				$"""
 				INSERT INTO messages(
-				    event_id, stream_id_internal, [position], stream_version, created_utc, content_type, type, data, metadata
+				    event_id, stream_id_internal, [position], stream_version, created_utc, content_type, type, data, metadata, link_target_position
 				)
 				VALUES {values};
 				""";
@@ -425,6 +452,7 @@ partial class Streams {
 				command.AddWithValue($"@type{i}", plan.Types[row]);
 				command.AddWithValue($"@data{i}", plan.Data[row]);
 				command.AddWithValue($"@metadata{i}", plan.Metadata[row]);
+				command.AddWithValue($"@linkTarget{i}", plan.LinkTargetPositions[row]);
 			}
 
 			command.ExecuteNonQueryLogged(_logger);

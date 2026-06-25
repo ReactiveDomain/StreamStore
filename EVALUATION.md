@@ -74,7 +74,11 @@ tests adapted to filter them out via `AsResolvedTestEvents()`).
 - `WriteCompletedLoop` catches `SemaphoreFullException`, but the subscription semaphores are `new SemaphoreSlim(0)`
   with no max count, so `Release()` can never throw it — dead catch (and the count can grow unbounded under a
   burst while parked; harmless but noteworthy).
-- `ResolveLink` issues one query per link row (N+1) on link-heavy reads. Acceptable at current scale.
+- ~~`ResolveLink` issues one query per link row (N+1) on link-heavy reads.~~ Fixed: `$ce`/`$et` (and all
+  link-resolving reads) now resolve a whole page in a single self-join on `messages.link_target_position`,
+  filtered by the target stream's materialized visibility floor. `ResolveLink` remains only as a fallback for
+  link rows with no materialized pointer (legacy/user-authored links). See
+  `docs/projection-read-optimization-plan.md`.
 - Leftover `// TODO: JPB use request id?` for correlation id in `Append`.
 
 ## 2) Test coverage

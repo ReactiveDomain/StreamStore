@@ -195,6 +195,20 @@ partial class Streams {
 	private static byte[] ReadEventId(DbDataReader reader, int ordinal) =>
 		(byte[])reader.GetValue(ordinal);
 
+	// Reads the 8 event columns (event_id, stream_version, position, type, content_type, created_utc, data,
+	// metadata) starting at ordinal `o`, in the fixed order every read query selects them. Centralizing this keeps
+	// the ordinal arithmetic in one place for the several queries that project the same shape at different offsets.
+	private static RecordedEvent ReadRecordedEvent(DbDataReader reader, StreamIdentifier streamIdentifier, int o) =>
+		(streamIdentifier,
+			Uuid.FromGuid(new Guid(ReadEventId(reader, o))),
+			(ulong)reader.GetInt64(o + 1),
+			(ulong)reader.GetInt64(o + 2),
+			reader.GetString(o + 3),
+			reader.GetString(o + 4),
+			ReadCreatedUtc(reader, o + 5),
+			(byte[])reader.GetValue(o + 6),
+			(byte[])reader.GetValue(o + 7));
+
 	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData, string partition) {
 		var text = Encoding.UTF8.GetString(linkData);
 		var at = text.IndexOf('@');
@@ -235,16 +249,65 @@ partial class Streams {
 			return null;
 		}
 
-		return (
-			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(clientName) },
-			Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
-			(ulong)reader.GetInt64(1),
-			(ulong)reader.GetInt64(2),
-			reader.GetString(3),
-			reader.GetString(4),
-			ReadCreatedUtc(reader, 5),
-			(byte[])reader.GetValue(6),
-			(byte[])reader.GetValue(7));
+		return ReadRecordedEvent(reader,
+			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(clientName) }, 0);
+	}
+
+	// The visibility floor of a target stream, computed inline from its materialized streams-row columns
+	// (version/max_count/truncate_before) so link resolution needs no per-link metadata lookup. SQLite's scalar
+	// MAX(...) is Postgres's GREATEST(...).
+	//
+	// This MUST stay equivalent to the C# floor in GetReadVisibility (Streams.Metadata.cs), which serves direct
+	// reads from the same metadata: max(truncateBefore, lastVersion - maxCount + 1). The two are kept in sync by
+	// construction — the columns read here are materialized from that same metadata by MirrorMetadataToStreamRow,
+	// which also applies the matching $-prefixed-stream exemption — and verified by the projection vs direct-read
+	// visibility tests. Any change to one must change the other.
+	private string VisibilityFloorExpr =>
+		_backend == StorageBackend.Postgres
+			? "GREATEST(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)"
+			: "MAX(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)";
+
+	// Appended to a read query (after m.metadata) when resolveLinks is set: the link's target pointer, the target
+	// stream's client name, the target event columns, and a flag for whether the target is currently visible.
+	private string ResolutionColumns =>
+		$"""
+		 , m.link_target_position, ts.id_original,
+		   t.event_id, t.stream_version, t.position, t.type, t.content_type, t.created_utc, t.data, t.metadata,
+		   CASE WHEN t.position IS NOT NULL AND ts.deleted = 0 AND t.stream_version >= {VisibilityFloorExpr}
+		        THEN 1 ELSE 0 END
+		 """;
+
+	private const string ResolutionJoins =
+		"""
+		 LEFT JOIN messages t ON t.position = m.link_target_position
+		 LEFT JOIN streams ts ON ts.id_internal = t.stream_id_internal
+		 """;
+
+	// Build the response for a link row using the columns produced by ResolutionColumns, starting at ordinal `o`.
+	// Falls back to the per-link ResolveLink for rows with no materialized target pointer (un-backfilled history or
+	// user-authored links whose target was unknown at write time).
+	private ReadResp ResolveLinkRow(DbDataReader reader, int o, RecordedEvent link, string partition,
+		DbCommand resolveCommand) {
+		if (reader.IsDBNull(o)) {
+			return ConvertToResolvedReadResp(ResolveLink(resolveCommand, link.data, partition), link);
+		}
+
+		var targetVisible = reader.GetValue(o + 10) switch {
+			long l => l != 0,
+			int i => i != 0,
+			short s => s != 0,
+			_ => false
+		};
+		if (!targetVisible) {
+			return ConvertToResolvedReadResp(null, link);
+		}
+
+		// ResolutionColumns layout from ordinal o: [o] link_target_position, [o+1] target id_original,
+		// [o+2..o+9] the 8 event columns, [o+10] the visibility flag read above.
+		var target = ReadRecordedEvent(reader,
+			new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(o + 1), partition)) },
+			o + 2);
+		return ConvertToResolvedReadResp(target, link);
 	}
 
 	private readonly record struct StreamName(string OriginalName, string HashedName) {
@@ -336,8 +399,9 @@ partial class Streams {
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
 			$"""
-			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
+			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			 {(resolveLinks ? ResolutionJoins : "")}
 			 WHERE (s.id = @id AND m.stream_version >= @start){optionalWhereClause}
 			 ORDER BY m.stream_version
 			 LIMIT @count;
@@ -365,19 +429,10 @@ partial class Streams {
 		}
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			RecordedEvent re = (
-				streamIdentifier,
-				Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
-				(ulong)reader.GetInt64(1),
-				(ulong)reader.GetInt64(2),
-				reader.GetString(3),
-				reader.GetString(4),
-				ReadCreatedUtc(reader, 5),
-				(byte[])reader.GetValue(6),
-				(byte[])reader.GetValue(7));
+			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
+				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -414,10 +469,11 @@ partial class Streams {
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
 			$"""
-			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata
+			 SELECT m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc, m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			 {(resolveLinks ? ResolutionJoins : "")}
 			 WHERE (s.id = @id AND m.stream_version <= @start AND m.stream_version >= @minVisible){optionalWhereClause}
-			 ORDER BY stream_version DESC
+			 ORDER BY m.stream_version DESC
 			 LIMIT @count;
 			 """;
 		command.AddWithValue("@id", streamName.HashedName);
@@ -440,19 +496,10 @@ partial class Streams {
 		}
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			RecordedEvent re = (
-				streamIdentifier,
-				Uuid.FromGuid(new Guid(ReadEventId(reader, 0))),
-				(ulong)reader.GetInt64(1),
-				(ulong)reader.GetInt64(2),
-				reader.GetString(3),
-				reader.GetString(4),
-				ReadCreatedUtc(reader, 5),
-				(byte[])reader.GetValue(6),
-				(byte[])reader.GetValue(7));
+			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
+				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -481,8 +528,9 @@ partial class Streams {
 		command.CommandText =
 			$"""
 			 SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
-			        m.data, m.metadata
+			        m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			 {(resolveLinks ? ResolutionJoins : "")}
 			 WHERE m.position >= @start{optionalWhereClause}
 			 ORDER BY m.position
 			 LIMIT @count;
@@ -495,19 +543,11 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			RecordedEvent re = (
-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
-				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
-				(ulong)reader.GetInt64(2),
-				(ulong)reader.GetInt64(3),
-				reader.GetString(4),
-				reader.GetString(5),
-				ReadCreatedUtc(reader, 6),
-				(byte[])reader.GetValue(7),
-				(byte[])reader.GetValue(8));
+			var re = ReadRecordedEvent(reader,
+				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
+				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
@@ -532,8 +572,9 @@ partial class Streams {
 		command.CommandText =
 			$"""
 			 SELECT s.id_original, m.event_id, m.stream_version, m.position, m.type, m.content_type, m.created_utc,
-			        m.data, m.metadata
+			        m.data, m.metadata{(resolveLinks ? ResolutionColumns : "")}
 			 FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			 {(resolveLinks ? ResolutionJoins : "")}
 			 WHERE m.position <= @start{optionalWhereClause}
 			 ORDER BY m.position DESC
 			 LIMIT @count;
@@ -546,19 +587,11 @@ partial class Streams {
 		command.Parameters.Clear();
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
-			RecordedEvent re = (
-				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) },
-				Uuid.FromGuid(new Guid(ReadEventId(reader, 1))),
-				(ulong)reader.GetInt64(2),
-				(ulong)reader.GetInt64(3),
-				reader.GetString(4),
-				reader.GetString(5),
-				ReadCreatedUtc(reader, 6),
-				(byte[])reader.GetValue(7),
-				(byte[])reader.GetValue(8));
+			var re = ReadRecordedEvent(reader,
+				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
-				? ConvertToResolvedReadResp(ResolveLink(resolveCommand!, re.data, partition), re)
+				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)
 				: ConvertToReadResp(re);
 
 			_activity.Writer.TryWrite(default);
