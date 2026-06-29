@@ -56,7 +56,8 @@ partial class Streams {
 			    position                integer     NOT NULL DEFAULT -1,
 			    deleted                 integer     NOT NULL DEFAULT 0,
 			    max_age                 integer     NULL,
-			    max_count               integer     NULL
+			    max_count               integer     NULL,
+			    truncate_before         integer     NULL
 			);
 
 			CREATE INDEX IF NOT EXISTS ix_id_original
@@ -72,6 +73,7 @@ partial class Streams {
 			    content_type            text		NOT NULL CHECK (LENGTH(content_type) <= 128),
 			    data                    blob        NOT NULL,
 			    metadata                blob        NOT NULL,
+			    link_target_position    integer     NULL,
 			    FOREIGN KEY (stream_id_internal) REFERENCES streams (id_internal),
 			    UNIQUE (stream_id_internal, stream_version),
 			    UNIQUE (stream_id_internal, event_id)
@@ -103,6 +105,7 @@ partial class Streams {
 			    deleted         smallint    NOT NULL DEFAULT 0,
 			    max_age         bigint      NULL,
 			    max_count       bigint      NULL,
+			    truncate_before bigint      NULL,
 			    CONSTRAINT uq_streams_id UNIQUE (id)
 			);
 
@@ -118,10 +121,21 @@ partial class Streams {
 			    content_type        varchar(128) NOT NULL,
 			    data                bytea       NOT NULL,
 			    metadata            bytea       NOT NULL,
+			    link_target_position bigint     NULL,
 			    CONSTRAINT messages_pkey PRIMARY KEY (position),
 			    CONSTRAINT uq_messages_stream_version UNIQUE (stream_id_internal, stream_version),
 			    CONSTRAINT uq_messages_stream_event_id UNIQUE (stream_id_internal, event_id)
 			);
+			""";
+		command.ExecuteNonQueryLogged(_logger);
+
+		// Drop the pre-link_target_position signature so the call below resolves unambiguously to the
+		// current definition rather than creating a second overload.
+		command.CommandText =
+			"""
+			DROP FUNCTION IF EXISTS streamstore_append_batch(
+			    bytea[], bigint[], bigint[], bigint[], text[], text[], text[], bytea[], bytea[],
+			    bigint[], bigint[], bigint[]);
 			""";
 		command.ExecuteNonQueryLogged(_logger);
 
@@ -137,6 +151,7 @@ partial class Streams {
 			    type text[],
 			    data bytea[],
 			    metadata bytea[],
+			    link_target_position bigint[],
 			    update_stream_id bigint[],
 			    update_version bigint[],
 			    update_msg_position bigint[]
@@ -148,17 +163,17 @@ partial class Streams {
 			BEGIN
 			    INSERT INTO messages (
 			        event_id, stream_id_internal, stream_version, position,
-			        created_utc, content_type, type, data, metadata
+			        created_utc, content_type, type, data, metadata, link_target_position
 			    )
 			    SELECT
 			        t.event_id, t.stream_id_internal, t.stream_version, t.msg_position,
-			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata
+			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata, t.link_target_position
 			    FROM unnest(
 			        event_id, stream_id_internal, stream_version, msg_position,
-			        created_utc, content_type, type, data, metadata
+			        created_utc, content_type, type, data, metadata, link_target_position
 			    ) AS t(
 			        event_id, stream_id_internal, stream_version, msg_position,
-			        created_utc, content_type, type, data, metadata
+			        created_utc, content_type, type, data, metadata, link_target_position
 			    );
 
 			    UPDATE streams s
