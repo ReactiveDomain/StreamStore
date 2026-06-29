@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using Grpc.Core;
 using PowerModels.Persistence.Streams;
 using Uuid = KurrentDB.Client.Uuid;
@@ -92,7 +93,7 @@ partial class Streams {
 	private AppendResp RetryAppendStrippingIdempotentEvents(PartitionWriter writer, StreamName streamName,
 		long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
-		var existing = GetExistingEventIds(writer, streamName);
+		var existing = GetExistingEventIds(writer, streamName, events);
 
 		var firstNew = 0;
 		while (firstNew < events.Count && existing.Contains(events[firstNew].eventId.ToGuid())) {
@@ -109,22 +110,61 @@ partial class Streams {
 		return AppendToStreamCore(writer, streamName, -2 /* Any */, newEvents);
 	}
 
-	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName) {
-		using var command = writer.Connection.CreateCommand();
-		command.CommandText =
-			"""
-			SELECT m.event_id
-			FROM messages m JOIN streams s ON s.id_internal = m.stream_id_internal
-			WHERE s.id = @id;
-			""";
-		command.AddWithValue("@id", streamName.HashedName);
+	// Probes which of the incoming batch's event ids already exist in the stream — only those can be idempotent
+	// duplicates, so scope the query to them rather than loading the whole stream (O(batch) not O(stream length)).
+	// Ids are de-duped first (a batch may legitimately repeat one) and the probe is chunked to stay under SQLite's
+	// bound-parameter cap.
+	private const int EventIdProbeChunkSize = 500;
 
+	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName,
+		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
+		var candidateIds = new List<Guid>();
 		var result = new HashSet<Guid>();
-		using var reader = command.ExecuteReaderLogged(_logger);
-		while (reader.Read()) {
-			result.Add(new Guid((byte[])reader.GetValue(0)));
+		foreach (var (eventId, _, _, _, _) in events) {
+			var id = eventId.ToGuid();
+			if (result.Add(id)) {
+				candidateIds.Add(id);
+			}
 		}
 
+		// result was reused above to de-dupe candidateIds; reset it to hold the actual hits.
+		result.Clear();
+		if (candidateIds.Count == 0) {
+			return result;
+		}
+
+		using var command = writer.Connection.CreateCommand();
+		for (var offset = 0; offset < candidateIds.Count; offset += EventIdProbeChunkSize) {
+			var chunk = Math.Min(EventIdProbeChunkSize, candidateIds.Count - offset);
+
+			var placeholders = new StringBuilder();
+			for (var i = 0; i < chunk; i++) {
+				if (i > 0) {
+					placeholders.Append(',');
+				}
+
+				placeholders.Append("@e").Append(i);
+			}
+
+			command.Parameters.Clear();
+			command.CommandText =
+				$"""
+				SELECT m.event_id
+				FROM messages m JOIN streams s ON s.id_internal = m.stream_id_internal
+				WHERE s.id = @id AND m.event_id IN ({placeholders});
+				""";
+			command.AddWithValue("@id", streamName.HashedName);
+			for (var i = 0; i < chunk; i++) {
+				command.AddWithValue($"@e{i}", candidateIds[offset + i].ToByteArray());
+			}
+
+			using var reader = command.ExecuteReaderLogged(_logger);
+			while (reader.Read()) {
+				result.Add(new Guid((byte[])reader.GetValue(0)));
+			}
+		}
+
+		command.Parameters.Clear();
 		return result;
 	}
 

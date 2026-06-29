@@ -222,13 +222,10 @@ partial class Streams {
 		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
 		var clientName = DenormalizeForClient(targetOriginalName, partition);
 
-		if (IsStreamDeleted(command, targetName)) {
-			return null;
-		}
-
-		var lastVersion = GetStreamVersion(command, targetName);
-		var (minVisible, softDeleted) = GetReadVisibility(command, targetName, lastVersion);
-		if (softDeleted || eventNumber < minVisible || eventNumber > lastVersion) {
+		// One streams-row read for the target's deleted/version/visibility, mirroring the direct-read path
+		// (C1) — replaces the former IsStreamDeleted + GetStreamVersion + GetReadVisibility per-link trio.
+		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, targetName);
+		if (deleted || softDeleted || eventNumber < minVisible || eventNumber > lastVersion) {
 			return null;
 		}
 
@@ -257,8 +254,8 @@ partial class Streams {
 	// (version/max_count/truncate_before) so link resolution needs no per-link metadata lookup. SQLite's scalar
 	// MAX(...) is Postgres's GREATEST(...).
 	//
-	// This MUST stay equivalent to the C# floor in GetReadVisibility (Streams.Metadata.cs), which serves direct
-	// reads from the same metadata: max(truncateBefore, lastVersion - maxCount + 1). The two are kept in sync by
+	// This MUST stay equivalent to the C# floor in GetStreamReadState (Streams.Metadata.cs), which serves direct
+	// reads from the same columns: max(truncateBefore, lastVersion - maxCount + 1). The two are kept in sync by
 	// construction — the columns read here are materialized from that same metadata by MirrorMetadataToStreamRow,
 	// which also applies the matching $-prefixed-stream exemption — and verified by the projection vs direct-read
 	// visibility tests. Any change to one must change the other.
@@ -358,19 +355,6 @@ partial class Streams {
 		}
 	}
 
-	private bool IsStreamDeleted(DbCommand command, StreamName streamName) {
-		command.CommandText = "SELECT deleted FROM streams WHERE id = @id";
-		command.AddWithValue("@id", streamName.HashedName);
-		var deleted = command.ExecuteScalarLogged(_logger) switch {
-			long l => l != 0,
-			int i => i != 0,
-			short s => s != 0,
-			_ => false
-		};
-		command.Parameters.Clear();
-		return deleted;
-	}
-
 	private async IAsyncEnumerable<ReadResp> ReadStreamForwards(DbCommand command,
 		StreamIdentifier streamIdentifier, long start,
 		long count, long compatibility, bool resolveLinks, IEventFilter? filter, string partition,
@@ -387,12 +371,11 @@ partial class Streams {
 			SetSearchPath(resolveConnection, partition);
 		}
 
-		if (IsStreamDeleted(command, streamName)) {
+		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
+		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
-		var lastVersion = GetStreamVersion(command, streamName);
-		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
 		var requestedStart = start == -1 ? long.MaxValue : start;
 		var effectiveStart = Math.Max(requestedStart, minVisible);
 
@@ -459,12 +442,10 @@ partial class Streams {
 			SetSearchPath(resolveConnection, partition);
 		}
 
-		if (IsStreamDeleted(command, streamName)) {
+		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
+		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
-
-		var lastVersion = GetStreamVersion(command, streamName);
-		var (minVisible, softDeleted) = GetReadVisibility(command, streamName, lastVersion);
 
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =

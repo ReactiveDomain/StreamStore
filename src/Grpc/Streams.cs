@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using KurrentDB.Client;
 using Microsoft.Data.Sqlite;
@@ -15,6 +16,7 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 	private const string CategoryNamespace = "B1F3E8C7-9F2B-4C1A-9C0B-5D2E6F8A9C3D";
 
 	private readonly StorageBackend _backend;
+	private readonly int _headerCacheCapacity;
 	private readonly ILogger<Streams> _logger;
 	private readonly ISystemClock _systemClock;
 	private readonly int _maxAppendSize;
@@ -56,6 +58,7 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 		_maxAppendSize = maxAppendSize;
 		_maxEventSize = maxEventSize;
 		_backend = storage.Backend;
+		_headerCacheCapacity = storage.HeaderCacheCapacity;
 
 		switch (storage.Backend) {
 			case StorageBackend.Sqlite: {
@@ -145,7 +148,8 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 			InitializeSqliteSchema(connection);
 		}
 
-		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition, _cts.Token);
+		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition,
+			_headerCacheCapacity, _cts.Token);
 		writer.Start();
 		return writer;
 	}
@@ -154,10 +158,61 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 		var connection = new SqliteConnection(readConnectionString);
 		connection.Open();
 		connection.CreateFunction<string, string, bool>("regexp",
-			(pattern, input) => input is not null && pattern is not null
-			                     && System.Text.RegularExpressions.Regex.IsMatch(input, pattern));
+			(pattern, input) => input is not null && pattern is not null && SqliteRegexCache.Get(pattern).IsMatch(input));
 		return connection;
 	};
+
+	// The SQLite REGEXP scalar function fires once per scanned row, so compiling the pattern inside it (the prior
+	// behavior) recompiled the regex for every row of a regex-filtered read. Cache compiled regexes in a bounded
+	// LRU shared across all read connections: hot patterns stay compiled, the cap bounds memory, and a pattern
+	// past the cap evicts the coldest entry rather than running uncompiled-per-row.
+	private const int SqliteRegexCacheCap = 256;
+
+	private static readonly RegexLruCache SqliteRegexCache = new(SqliteRegexCacheCap);
+
+	// Bounded, thread-safe LRU of compiled regexes. Shared statically across read connections (the REGEXP
+	// function fires concurrently from different reads), so unlike the per-writer LruHeaderCache it locks. The
+	// expensive Regex compile runs outside the lock; the lock only guards the O(1) dictionary/list bookkeeping.
+	private sealed class RegexLruCache(int capacity) {
+		private readonly int _capacity = Math.Max(1, capacity);
+
+		private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Regex>>> _map = new();
+		private readonly LinkedList<KeyValuePair<string, Regex>> _order = new();
+		private readonly object _gate = new();
+
+		public Regex Get(string pattern) {
+			lock (_gate) {
+				if (_map.TryGetValue(pattern, out var hit)) {
+					_order.Remove(hit);
+					_order.AddFirst(hit);
+					return hit.Value.Value;
+				}
+			}
+
+			// Compile outside the lock — compilation is the costly part and must not serialize concurrent reads.
+			var regex = new Regex(pattern, RegexOptions.Compiled);
+
+			lock (_gate) {
+				// Another read may have compiled the same pattern while we were unlocked; prefer the cached one.
+				if (_map.TryGetValue(pattern, out var raced)) {
+					_order.Remove(raced);
+					_order.AddFirst(raced);
+					return raced.Value.Value;
+				}
+
+				var node = _order.AddFirst(new KeyValuePair<string, Regex>(pattern, regex));
+				_map[pattern] = node;
+
+				if (_map.Count > _capacity) {
+					var lru = _order.Last!;
+					_order.RemoveLast();
+					_map.Remove(lru.Value.Key);
+				}
+
+				return regex;
+			}
+		}
+	}
 
 	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
 		try {

@@ -31,16 +31,19 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 
 	public Grpc.Streams Streams { get; }
 
-	public InProcessStreamsHarness() {
+	public InProcessStreamsHarness(int headerCacheCapacity = Grpc.StorageOptions.DefaultHeaderCacheCapacity) {
 		if (_backend == Grpc.StorageBackend.Postgres) {
 			_adminConnectionString = PostgresAdminConnection.Require();
 			(_connectionString, _databaseName) =
 				PostgresTestDatabase.CreateUniqueAsync(_adminConnectionString).GetAwaiter().GetResult();
-			Streams = new Grpc.Streams(Grpc.StorageOptions.ForPostgres(_connectionString),
+			Streams = new Grpc.Streams(
+				Grpc.StorageOptions.ForPostgres(_connectionString, headerCacheCapacity: headerCacheCapacity),
 				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
 		} else {
 			_file = new FileInfo(Path.GetTempFileName());
-			Streams = new Grpc.Streams(_file, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+			Streams = new Grpc.Streams(
+				Grpc.StorageOptions.ForSqlite(_file, headerCacheCapacity: headerCacheCapacity),
+				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
 		}
 	}
 

@@ -24,12 +24,12 @@ partial class Streams {
 		}
 	}
 
-	private static Dictionary<string, StreamHeaderCacheEntry> SnapshotStreamHeaderCache(PartitionWriter writer) =>
-		writer.SnapshotHeaders();
+	// Header-cache rollback scope used by AppendToStreamCore: open before an append, then roll back to revert
+	// the entries the append speculatively touched. Replaces a full-cache snapshot/restore (O(cache size) per
+	// append) with O(touched entries). See PartitionWriter for the mechanism.
+	private static void BeginStreamHeaderCacheScope(PartitionWriter writer) => writer.BeginCacheScope();
 
-	private static void RestoreStreamHeaderCache(PartitionWriter writer,
-		Dictionary<string, StreamHeaderCacheEntry> snapshot) =>
-		writer.RestoreHeaders(snapshot);
+	private static void RollbackStreamHeaderCacheScope(PartitionWriter writer) => writer.RollbackCacheScope();
 
 	// Test hooks for the soft-delete metastream + header-cache invariants (soft_delete_metastream_diagnostics).
 	// They run on the default backend, so they inspect the public writer's cache.
