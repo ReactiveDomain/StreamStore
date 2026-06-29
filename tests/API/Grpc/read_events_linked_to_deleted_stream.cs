@@ -32,8 +32,11 @@ public abstract class read_events_linked_to_deleted_stream {
 	}
 
 	public abstract class Fixture : ESDBClientFixture {
-		private const string DeletedStream = nameof(DeletedStream);
-		protected const string LinkedStream = nameof(LinkedStream);
+		// Unique per fixture instance: the forwards/backwards fixtures run in parallel on the shared host, so
+		// fixed names would race (one fixture soft-deleting the shared target makes the other's link append fail
+		// now that links to a deleted target are rejected at creation).
+		private readonly string DeletedStream = $"DeletedStream_{Guid.NewGuid():N}";
+		protected readonly string LinkedStream = $"LinkedStream_{Guid.NewGuid():N}";
 		public ResolvedEvent[] Events { get; private set; } = [];
 
 		protected override async Task Given() {

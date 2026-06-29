@@ -193,18 +193,6 @@ partial class Streams {
 	// verbatim GetStreamMetadata read still deserializes, without inventing a $maxAge/$tb the user never set.
 	private static readonly byte[] EmptyMetadataJson = "{}"u8.ToArray();
 
-	private static byte[] WithTruncateBefore(byte[]? existing, long truncateBefore) {
-		JsonObject node;
-		try {
-			node = (existing is { Length: > 0 } ? JsonNode.Parse(existing) as JsonObject : null) ?? new JsonObject();
-		} catch (JsonException) {
-			node = new JsonObject();
-		}
-
-		node[Constants.MetadataKeys.TruncateBefore] = truncateBefore;
-		return JsonSerializer.SerializeToUtf8Bytes(node);
-	}
-
 	// Append a single event to a metastream and bump its version. Used for the lifecycle-transition markers
 	// ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted) and any $metadata write. When mirrorMetadata is
 	// set, the event's data is mirrored onto the original stream's $maxCount/$truncate_before columns.

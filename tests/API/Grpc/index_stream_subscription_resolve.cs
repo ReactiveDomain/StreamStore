@@ -19,8 +19,13 @@ public class index_stream_subscription_resolve : ESDBClientFixture {
 		var expectedIds = AllTestResults.ExpectedEventIds(eventsA.Concat(eventsB));
 		var indexStream = $"$et-{eventType}";
 
+		// A sentinel of the SAME event type, appended after the four, flows through the same $et- index and so must
+		// be delivered AFTER them (and after any erroneous re-loop of them, which would sit at earlier positions).
+		var sentinel = CreateTestEvents(1, type: eventType).Single();
+
 		var seen = new ConcurrentQueue<Uuid>();
 		var reachedFour = new TaskCompletionSource();
+		var sentinelSeen = new TaskCompletionSource();
 		var delivered = 0;
 
 		var indexTail = await SubscriptionTestSetup.EventTypeIndexTailAsync(Client, eventType);
@@ -35,7 +40,12 @@ public class index_stream_subscription_resolve : ESDBClientFixture {
 
 		await reachedFour.Task.WithTimeout(TimeSpan.FromSeconds(10));
 
-		await Task.Delay(500);
+		// Deterministic replacement for a fixed sleep: once the sentinel arrives, any re-delivery of the four has
+		// already happened, so the counts below are final.
+		var streamC = GetStreamName() + "-c";
+		await Client.AppendToStreamAsync(streamC, StreamState.NoStream, [sentinel]).WithTimeout();
+		await sentinelSeen.Task.WithTimeout(TimeSpan.FromSeconds(10));
+
 		subscription.Dispose();
 
 		Assert.Equal(4, delivered);
@@ -43,6 +53,11 @@ public class index_stream_subscription_resolve : ESDBClientFixture {
 		Assert.Equal(4, seen.Count);
 
 		Task EventAppeared(StreamSubscription s, ResolvedEvent e, CancellationToken ct) {
+			if (e.Event.EventId == sentinel.EventId) {
+				sentinelSeen.TrySetResult();
+				return Task.CompletedTask;
+			}
+
 			if (!AllTestResults.IsExpectedEventId(e.Event.EventId, expectedIds)) {
 				return Task.CompletedTask;
 			}

@@ -105,8 +105,6 @@ partial class Streams {
 				}
 			}
 
-			var revisionBeforeAppend = revision;
-
 			var plan = BuildAppendBatchPlan(writer, command, streamName, streamIdInternal, revision, position, events);
 
 			if (_backend == StorageBackend.Postgres) {
@@ -123,25 +121,32 @@ partial class Streams {
 			// read the header straight from the DB (bypassStreamHeaderCache) to see the in-transaction version
 			// and avoid a stale-version UNIQUE collision.
 			if (softDeletedStream) {
-				// Recreating (undeleting) a soft-deleted stream: append an explicit $streamUndeleted event whose
-				// data hides the pre-delete events with a real truncate_before while preserving $maxCount/$acl
-				// (soft-delete left the metadata intact), and flip state back to Active.
+				// Un-deleting a soft-deleted stream by appending: soft delete only flips a state flag (the events
+				// were never removed), so un-delete RESTORES the pre-delete events rather than hiding them behind a
+				// truncate floor. Record the transition with an explicit $streamUndeleted event carrying the
+				// preserved metadata as-is (no $tb forced in — any real truncation the client had set survives,
+				// $maxCount/$acl survive), and flip state back to Active. (Deliberate divergence from KurrentDB,
+				// whose recreate hides the old generation. If a future scavenge physically removes the events, that
+				// data is gone and cannot be restored — but nothing removes it today.)
 				var metastream = MetastreamOf(streamName);
 				var existingMeta = GetLatestMetadataJson(command, streamName);
+				var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
 				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
 					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
-					WithTruncateBefore(existingMeta, revisionBeforeAppend + 1), position,
-					mirrorMetadata: true, bypassStreamHeaderCache: true);
+					restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[metastream.HashedName] = metastreamHeader;
 				SetState(command, streamName, Constants.Streams.StateActive);
 			} else if (softDeletedMeta) {
+				// Un-deleting via a direct metastream $metadata write: honor exactly what the client wrote (the
+				// batch already applied their $metadata), including any $tb they chose — do NOT override it with a
+				// recreate floor. Record the $streamUndeleted transition and flip state back to Active; the events
+				// are restored unless the client's own metadata truncates them.
 				var originalStream = OriginalStreamOf(streamName);
-				var recreateFrom = GetStreamVersion(command, originalStream) + 1;
 				var existingMeta = GetLatestMetadataJson(command, originalStream);
+				var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
 				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, streamName,
 					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
-					WithTruncateBefore(existingMeta, recreateFrom), position,
-					mirrorMetadata: true, bypassStreamHeaderCache: true);
+					restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
 				SetState(command, originalStream, Constants.Streams.StateActive);
 			}
@@ -216,6 +221,11 @@ partial class Streams {
 		var updatedHeaders = new Dictionary<string, StreamHeaderCacheEntry>();
 		var batchOverlay = new Dictionary<string, StreamHeaderCacheEntry>();
 
+		// revision -> global position for events appended to the current stream in THIS batch, so a user $> link
+		// pointing at an earlier event of the same batch resolves without a DB round-trip (the batch's own rows
+		// are not yet committed and therefore invisible to an in-transaction lookup).
+		var currentStreamBatchPositions = new Dictionary<long, long>();
+
 		long categoryStreamIdInternal = 0;
 		long categoryVersion = -1;
 		if (writeCategoryLink) {
@@ -273,10 +283,20 @@ partial class Streams {
 					var userRevision = ++revision;
 					var userPosition = ++position;
 
+					// Custom $> link events are mapped and validated at creation: resolve {revision}@{target} to the
+					// target event's global position so reads use the fast self-join (ResolutionColumns) instead of the
+					// per-row ResolveLink fallback, and reject dangling/malformed links up front. This is a deliberate
+					// divergence from KurrentDB, which writes links permissively and resolves them lazily at read time.
+					var userLinkTarget = eventType == Constants.EventTypes.LinkTo
+						? ResolveUserLinkTargetPosition(writer, command, data, streamName, currentStreamBatchPositions)
+						: (long?)null;
+
 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
 						dataList, metadataList, linkTargetPositions,
 						eventId.ToGuid().ToByteArray(), streamIdInternal, userRevision, userPosition, createdUtc,
-						contentType, eventType, data, metadata, null);
+						contentType, eventType, data, metadata, userLinkTarget);
+
+					currentStreamBatchPositions[userRevision] = userPosition;
 
 					var etRevision = eventTypeVersionInternal + 1;
 					var etPosition = ++position;
@@ -371,6 +391,57 @@ partial class Streams {
 			FinalPosition = position,
 			UpdatedHeaders = updatedHeaders
 		};
+	}
+
+	// Resolves a user-authored $> link payload ({revision}@{targetStream}) to the target event's global position,
+	// validating the target exists at append time. Resolution order: (1) an earlier event of the same stream in this
+	// uncommitted batch, then (2) committed state via a single in-transaction lookup on the write connection (already
+	// pinned to the partition's schema). A malformed payload or a target event that does not exist (dangling link) is
+	// rejected with InvalidArgument — a deliberate divergence from KurrentDB's permissive, lazily-resolved links.
+	private long ResolveUserLinkTargetPosition(PartitionWriter writer, DbCommand command, byte[] linkData,
+		StreamName currentStream, Dictionary<long, long> currentStreamBatchPositions) {
+		var text = Encoding.UTF8.GetString(linkData);
+		var at = text.IndexOf('@');
+		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var targetRevision) || targetRevision < 0) {
+			throw RpcExceptions.MalformedLinkPayload(text);
+		}
+
+		// The link target is named on the wire with the client-facing (prefixed) name; normalize to the in-schema
+		// form so the lookup matches how the target stream is stored inside this partition's schema.
+		var targetStorageName = NormalizeForStorage(text[(at + 1)..], writer.Schema);
+		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetStorageName));
+
+		// Same-batch backward reference: a link to an earlier event of the very stream being appended. Those rows are
+		// not committed yet, so they are invisible to the DB lookup below; serve them from the batch's own positions.
+		if (targetName.HashedName == currentStream.HashedName
+		    && currentStreamBatchPositions.TryGetValue(targetRevision, out var inBatchPosition)) {
+			return inBatchPosition;
+		}
+
+		// Resolve only against an ACTIVE target: a link to a soft- or hard-deleted stream is rejected as dangling
+		// (the target is no longer a live, readable event). A target deleted AFTER the link is written is fine — it
+		// was Active at creation, so resolution succeeded and the link simply reads as unresolved once the target
+		// goes away (governed by the read-time visibility flag, not by this append-time check).
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @linkTargetId AND m.stream_version = @linkTargetVersion AND s.state = @activeState
+			LIMIT 1;
+			""";
+		command.AddWithValue("@linkTargetId", targetName.HashedName);
+		command.AddWithValue("@linkTargetVersion", targetRevision);
+		command.AddWithValue("@activeState", Constants.Streams.StateActive);
+
+		var result = command.ExecuteScalarLogged(_logger);
+		command.Parameters.Clear();
+
+		if (result is null or DBNull) {
+			throw RpcExceptions.DanglingLink(text);
+		}
+
+		return Convert.ToInt64(result);
 	}
 
 	private static void AddRow(

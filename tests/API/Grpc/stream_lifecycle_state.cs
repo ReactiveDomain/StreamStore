@@ -62,9 +62,10 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));
 		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
 
-		// written to (recreate): old events hidden, two new events (revisions 2,3) visible
+		// written to (un-delete): the data was never removed, so the two pre-delete events are RESTORED alongside
+		// the two new ones (revisions 2,3) — four visible, no forced truncate floor.
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents(2));
-		Assert.Equal(2, (await Read(stream)).Length);
+		Assert.Equal(4, (await Read(stream)).Length);
 
 		// truncated (a real truncation, not a deletion): $tb = 3 leaves only revision 3
 		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any,
@@ -124,13 +125,17 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));            // soft delete
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents(1)); // undelete
 
-		// The metastream is an additive, labelled history of the lifecycle: $metadata, then $streamSoftDeleted,
-		// then $streamUndeleted.
+		// The metastream is an additive, labelled history of the lifecycle in the EXACT order the transitions
+		// happened: $metadata (the SetStreamMetadata), then $streamSoftDeleted (the Delete), then $streamUndeleted
+		// (the recreate append). Assert the full ordered sequence — not mere membership — so a duplicated,
+		// missing, or reordered transition event fails the test.
 		var types = (await _fixture.Client.ReadStreamAsync(Direction.Forwards, metastream, StreamPosition.Start)
 			.ToArrayAsync()).Select(e => e.Event.EventType).ToArray();
-		Assert.Contains(Constants.EventTypes.StreamMetadata, types);
-		Assert.Contains(Constants.EventTypes.StreamSoftDeleted, types);
-		Assert.Contains(Constants.EventTypes.StreamUndeleted, types);
+		Assert.Equal(new[] {
+			Constants.EventTypes.StreamMetadata,
+			Constants.EventTypes.StreamSoftDeleted,
+			Constants.EventTypes.StreamUndeleted
+		}, types);
 
 		// Each transition event carries the metadata as its data, so the custom metadata survives the round-trip.
 		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
@@ -152,6 +157,75 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		// ... but it is not writeable.
 		await Assert.ThrowsAsync<StreamDeletedException>(() =>
 			_fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 5)));
+	}
+
+	[Fact]
+	public async Task soft_deleting_an_already_soft_deleted_stream_is_idempotent() {
+		var stream = _fixture.GetStreamName();
+		var metastream = SystemStreams.MetastreamOf(stream);
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);
+		// A second delete must not throw and must not append another transition event.
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);
+
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
+
+		// Exactly one $streamSoftDeleted in the metastream — the second delete was a no-op, not metastream spam.
+		var softDeletes = (await _fixture.Client
+				.ReadStreamAsync(Direction.Forwards, metastream, StreamPosition.Start).ToArrayAsync())
+			.Count(e => e.Event.EventType == Constants.EventTypes.StreamSoftDeleted);
+		Assert.Equal(1, softDeletes);
+	}
+
+	[Fact]
+	public async Task appending_to_a_soft_deleted_stream_preserves_max_count() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 100));
+
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any); // soft delete
+
+		// Un-delete by writing a new event. The append/recreate path must NOT alter $maxCount — it restores the
+		// preserved metadata as-is.
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents(1));
+
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(100, metadata.Metadata.MaxCount);
+	}
+
+	[Fact]
+	public async Task backward_read_of_a_soft_deleted_stream_is_not_found() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);
+
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => _fixture.Client
+			.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End).ToArrayAsync().AsTask());
+	}
+
+	[Fact]
+	public async Task backward_read_of_a_hard_deleted_stream_throws_stream_deleted() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		await _fixture.Client.TombstoneAsync(stream, StreamState.Any);
+
+		await Assert.ThrowsAsync<StreamDeletedException>(() => _fixture.Client
+			.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End).ToArrayAsync().AsTask());
+	}
+
+	[Fact]
+	public async Task backward_read_of_a_fully_trimmed_active_stream_is_empty_success() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(3));
+		// $tb past the end hides every event, but the stream is still Active — a backward read is an empty
+		// success (empty enumerable), NOT a StreamNotFound throw.
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any,
+			new StreamMetadata(truncateBefore: new StreamPosition(long.MaxValue)));
+
+		var events = await _fixture.Client
+			.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End).ToArrayAsync();
+		Assert.Empty(events);
 	}
 
 	private ValueTask<ResolvedEvent[]> Read(string stream) =>

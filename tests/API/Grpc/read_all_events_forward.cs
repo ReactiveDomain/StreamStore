@@ -42,11 +42,16 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 
 	[Fact]
 	public async Task return_single_event() {
+		var expectedIds = AllTestResults.ExpectedEventIds(_fixture.Events);
 		var events = await _fixture.Client
 			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount: 1)
 			.ToArrayAsync();
 
-		Assert.Single(events);
+		// Not just "one event" — it must be *this fixture's* first event, not a foreign one that happens to sit at
+		// the same global position. Otherwise a $all-framing bug that substitutes another stream's event passes.
+		var single = Assert.Single(events);
+		Assert.True(AllTestResults.IsExpectedAllEvent(single, expectedIds));
+		Assert.Equal(_fixture.Events[0].EventId, single.Event.EventId);
 	}
 
 	[Fact]
@@ -118,11 +123,21 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 	[Fact]
 	public async Task max_count_is_respected() {
 		var maxCount = _fixture.Events.Length / 2;
-		var events = await _fixture.Client
+		var limited = await _fixture.Client
 			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount)
 			.ToArrayAsync();
+		var oneMore = await _fixture.Client
+			.ReadAllAsync(Direction.Forwards, _fixture.FirstGlobalPosition, maxCount + 1)
+			.ToArrayAsync();
 
-		Assert.Equal(maxCount, events.Length);
+		Assert.Equal(maxCount, limited.Length);
+		Assert.Equal(maxCount + 1, oneMore.Length);
+		// Not just the count: the capped page must be exactly the prefix of a one-larger read from the same
+		// position (compared by stable $all positions). This proves maxCount truncates the same sequence rather
+		// than returning a different/foreign set that merely happens to have the right length.
+		Assert.Equal(
+			oneMore.Take(maxCount).Select(e => e.OriginalPosition),
+			limited.Select(e => e.OriginalPosition));
 	}
 
 	[Fact]

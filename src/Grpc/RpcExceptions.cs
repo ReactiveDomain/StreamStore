@@ -222,6 +222,17 @@ public static class RpcExceptions {
 	public static RpcException InvalidPositionException() =>
 		new(new Status(StatusCode.InvalidArgument, $"Trying to read from an invalid position."));
 
+	// A user-authored $> link payload that is not in the '<revision>@<stream>' form.
+	public static RpcException MalformedLinkPayload(string payload) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Malformed $> link payload '{payload}'. Expected '<revision>@<stream>'."));
+
+	// A user-authored $> link whose target event does not exist at append time. StreamStore validates and rejects
+	// dangling links at creation (a deliberate divergence from KurrentDB, which writes links permissively).
+	public static RpcException DanglingLink(string payload) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Dangling $> link: target event '{payload}' does not exist."));
+
 	public static RpcException UnknownPartitionPrefix(string prefix, string streamName) =>
 		new(new Status(StatusCode.FailedPrecondition,
 			$"Stream '{streamName}' has partition prefix '{prefix}' which is not a configured schema. " +

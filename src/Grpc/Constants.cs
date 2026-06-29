@@ -78,11 +78,6 @@ public static class Constants {
 		public const int StateActive = 0;
 		public const int StateSoftDeleted = 1;
 		public const int StateHardDeleted = 2;
-
-		// Legacy ESDB soft-delete sentinel. No longer written or used for runtime soft-delete detection
-		// (that is the soft_deleted column now); retained only so the dev-DB migration can recognize and
-		// rewrite pre-existing on-disk soft-deletes that used this convention.
-		public const long DeletedStreamTruncateBefore = long.MaxValue;
 	}
 
 	public static class MetadataKeys {

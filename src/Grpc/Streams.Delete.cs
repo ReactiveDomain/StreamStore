@@ -133,6 +133,16 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
+		// Soft-deleting an already soft-deleted stream is idempotent: the stream is already in the SoftDeleted
+		// state, so don't append a second $streamSoftDeleted transition (which would spam the metastream and
+		// re-bump its version). Return success at the current log position without writing anything.
+		if (IsSoftDeleted(command, streamName)) {
+			var lastPosition = GetLastUsedGlobalPosition(writer, command);
+			return new DeleteResp {
+				Position = new() { CommitPosition = (ulong)lastPosition, PreparePosition = (ulong)lastPosition }
+			};
+		}
+
 		var versionOk = expectedVersion switch {
 			-2 => true,
 			-4 => revision >= 0,

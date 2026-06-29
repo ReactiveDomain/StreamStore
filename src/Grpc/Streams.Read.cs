@@ -216,11 +216,13 @@ partial class Streams {
 			return null;
 		}
 
-		// The link payload stores the in-schema (prefix-stripped) name; look it up as-is, re-add the prefix for
-		// the client-facing StreamIdentifier.
-		var targetOriginalName = text[(at + 1)..];
-		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
-		var clientName = DenormalizeForClient(targetOriginalName, partition);
+		// Normalize the payload's target name to the in-schema (prefix-stripped) form before lookup, then re-add the
+		// prefix for the client-facing StreamIdentifier. System links store prefix-free names already (no-op), but a
+		// user-authored link payload carries the client's prefixed name in a non-public partition — normalizing here
+		// keeps this fallback consistent with the append-time fast path (ResolveUserLinkTargetPosition).
+		var targetStorageName = NormalizeForStorage(text[(at + 1)..], partition);
+		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetStorageName));
+		var clientName = DenormalizeForClient(targetStorageName, partition);
 
 		// One streams-row read for the target's deleted/version/visibility, mirroring the direct-read path
 		// (C1) — replaces the former IsStreamDeleted + GetStreamVersion + GetReadVisibility per-link trio.
