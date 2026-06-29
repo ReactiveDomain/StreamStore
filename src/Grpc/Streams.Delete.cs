@@ -49,6 +49,11 @@ partial class Streams {
 		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
+		// Metadata streams are not independently deletable; they are governed by their owning stream's lifecycle.
+		if (IsMetastream(streamName)) {
+			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
+		}
+
 		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
 
 		if (deleted) {
@@ -127,16 +132,26 @@ partial class Streams {
 		using var command = writer.Connection.CreateCommand();
 		command.Transaction = transaction;
 
-		var (_, revision, _, deleted) = GetOrCreateStreamHeaderFromDb(writer, command, streamName);
+		// Metadata streams are not independently deletable; they are governed by their owning stream's lifecycle.
+		if (IsMetastream(streamName)) {
+			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
+		}
+
+		// One read of the stream's lifecycle state (version + hard/soft-deleted) instead of a header lookup plus a
+		// separate IsSoftDeleted query.
+		var (revision, deleted, _, softDeleted) = GetStreamReadState(command, streamName);
 
 		if (deleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
-		// Soft-deleting an already soft-deleted stream is idempotent: the stream is already in the SoftDeleted
-		// state, so don't append a second $streamSoftDeleted transition (which would spam the metastream and
-		// re-bump its version). Return success at the current log position without writing anything.
-		if (IsSoftDeleted(command, streamName)) {
+		// Soft-deleting an already soft-deleted stream is idempotent — and this check INTENTIONALLY precedes the
+		// expected-version check below. The stream is already deleted, so a repeat delete (even with a mismatched
+		// expected version) is a SUCCESS: returning WrongExpectedVersion here would wrongly imply the stream is not
+		// deleted. We also avoid writing a second $streamSoftDeleted marker (which would spam the metastream and
+		// re-bump its version). This is the authoritative behaviour — see the
+		// soft_deleting_an_already_soft_deleted_stream_is_idempotent test.
+		if (softDeleted) {
 			var lastPosition = GetLastUsedGlobalPosition(writer, command);
 			return new DeleteResp {
 				Position = new() { CommitPosition = (ulong)lastPosition, PreparePosition = (ulong)lastPosition }

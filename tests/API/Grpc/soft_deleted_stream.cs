@@ -334,7 +334,10 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			StreamState.StreamRevision(0),
 			streamMetadata);
 
-		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
+		// The metastream now holds $streamSoftDeleted (0), the client's $metadata (1), and the server's
+		// $streamUndeleted recreate marker (2), so the reported head is 2 — the true metastream version the client's
+		// next optimistic metadata write must expect.
+		Assert.Equal(StreamState.StreamRevision(2), writeResult.NextExpectedStreamState);
 
 		// Un-delete via a metadata write that sets no $tb: the pre-delete events are restored (not hidden), so the
 		// read returns them rather than being empty. The client's metadata is honored exactly.

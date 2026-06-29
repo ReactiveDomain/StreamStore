@@ -1,4 +1,5 @@
 using System.Text;
+using Grpc.Core;
 using KurrentDB.Client;
 
 namespace PowerModels.Persistence;
@@ -226,6 +227,58 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		var events = await _fixture.Client
 			.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End).ToArrayAsync();
 		Assert.Empty(events);
+	}
+
+	[Fact]
+	public async Task double_soft_delete_is_idempotent_even_with_a_mismatched_expected_version() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);
+
+		// Authoritative behaviour: the stream IS already deleted, so a second delete is a SUCCESS even with a
+		// deliberately wrong expected version. Returning WrongExpectedVersion would falsely imply it wasn't deleted.
+		// (The idempotency check intentionally precedes the expected-version check in DeleteStreamInternal.)
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(99));
+
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
+	}
+
+	[Fact]
+	public async Task deleting_a_metadata_stream_directly_is_rejected() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(1));
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 5));
+		var metastream = SystemStreams.MetastreamOf(stream);
+
+		// Metadata streams are governed by their owning stream's lifecycle — they cannot be deleted on their own.
+		var del = await Assert.ThrowsAsync<RpcException>(() => _fixture.Client.DeleteAsync(metastream, StreamState.Any));
+		Assert.Equal(StatusCode.InvalidArgument, del.StatusCode);
+
+		var tomb = await Assert.ThrowsAsync<RpcException>(() =>
+			_fixture.Client.TombstoneAsync(metastream, StreamState.Any));
+		Assert.Equal(StatusCode.InvalidArgument, tomb.StatusCode);
+	}
+
+	[Fact]
+	public async Task undelete_restores_events_to_the_event_type_projection() {
+		var eventType = $"ut{Guid.NewGuid():N}";
+		var stream = _fixture.GetStreamName() + "-restore";
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream,
+			_fixture.CreateTestEvents(2, type: eventType));
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);                       // soft delete
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any,
+			_fixture.CreateTestEvents(1, type: eventType));                               // un-delete (restore)
+
+		// Restoring on un-delete is consistent across reads AND projections: the $et-<type> index resolves all three
+		// events (the two restored pre-delete events plus the new one) back to the now-Active stream — they are not
+		// hidden behind a truncate floor. (Deliberate divergence from KurrentDB, where recreate would hide the old two.)
+		var byType = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, $"$et-{eventType}", StreamPosition.Start, resolveLinkTos: true)
+			.Where(e => e.Event.EventStreamId == stream)
+			.ToArrayAsync();
+
+		Assert.Equal(3, byType.Length);
+		Assert.All(byType, e => Assert.True(e.IsResolved));
 	}
 
 	private ValueTask<ResolvedEvent[]> Read(string stream) =>

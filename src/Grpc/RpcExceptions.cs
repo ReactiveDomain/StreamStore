@@ -233,6 +233,12 @@ public static class RpcExceptions {
 		new(new Status(StatusCode.InvalidArgument,
 			$"Dangling $> link: target event '{payload}' does not exist."));
 
+	// A client tried to Delete/Tombstone a metadata stream ($$<stream>) directly. Metadata streams are managed
+	// through their owning stream's lifecycle (soft/hard delete of the stream), not deleted on their own.
+	public static RpcException CannotDeleteMetastream(string streamName) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Cannot delete metadata stream '{streamName}' directly; delete its owning stream instead."));
+
 	public static RpcException UnknownPartitionPrefix(string prefix, string streamName) =>
 		new(new Status(StatusCode.FailedPrecondition,
 			$"Stream '{streamName}' has partition prefix '{prefix}' which is not a configured schema. " +

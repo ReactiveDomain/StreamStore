@@ -120,35 +120,24 @@ partial class Streams {
 			// transaction; the read-through cache is only refreshed at commit, so these recreate writes must
 			// read the header straight from the DB (bypassStreamHeaderCache) to see the in-transaction version
 			// and avoid a stale-version UNIQUE collision.
-			if (softDeletedStream) {
-				// Un-deleting a soft-deleted stream by appending: soft delete only flips a state flag (the events
-				// were never removed), so un-delete RESTORES the pre-delete events rather than hiding them behind a
-				// truncate floor. Record the transition with an explicit $streamUndeleted event carrying the
-				// preserved metadata as-is (no $tb forced in — any real truncation the client had set survives,
-				// $maxCount/$acl survive), and flip state back to Active. (Deliberate divergence from KurrentDB,
-				// whose recreate hides the old generation. If a future scavenge physically removes the events, that
-				// data is gone and cannot be restored — but nothing removes it today.)
-				var metastream = MetastreamOf(streamName);
-				var existingMeta = GetLatestMetadataJson(command, streamName);
-				var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
-				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
-					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
-					restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);
+			if (softDeletedStream || softDeletedMeta) {
+				// Un-deleting a soft-deleted stream: soft delete only flips a state flag (the events were never
+				// removed), so un-delete RESTORES the pre-delete events rather than hiding them behind a truncate
+				// floor. WriteUndeleteTransition writes an explicit $streamUndeleted marker carrying the preserved
+				// metadata as-is ($maxCount/$acl and any real $tb the client set survive) and flips state to Active.
+				// Deliberate divergence from KurrentDB (whose recreate hides the old generation); if a future
+				// scavenge physically removes events they cannot be restored, but nothing removes them today.
+				//
+				// Two entry shapes: appending to the user stream (softDeletedStream) writes the marker to its
+				// metastream; writing $metadata directly to the metastream (softDeletedMeta) — that very metastream
+				// IS the stream being appended to, so the marker bumps it and its head becomes the reported revision.
+				var metastream = softDeletedStream ? MetastreamOf(streamName) : streamName;
+				var streamToActivate = softDeletedStream ? streamName : OriginalStreamOf(streamName);
+				(position, var metastreamHeader) = WriteUndeleteTransition(writer, command, metastream, streamToActivate, position);
 				plan.UpdatedHeaders[metastream.HashedName] = metastreamHeader;
-				SetState(command, streamName, Constants.Streams.StateActive);
-			} else if (softDeletedMeta) {
-				// Un-deleting via a direct metastream $metadata write: honor exactly what the client wrote (the
-				// batch already applied their $metadata), including any $tb they chose — do NOT override it with a
-				// recreate floor. Record the $streamUndeleted transition and flip state back to Active; the events
-				// are restored unless the client's own metadata truncates them.
-				var originalStream = OriginalStreamOf(streamName);
-				var existingMeta = GetLatestMetadataJson(command, originalStream);
-				var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
-				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, streamName,
-					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
-					restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);
-				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
-				SetState(command, originalStream, Constants.Streams.StateActive);
+				if (softDeletedMeta) {
+					revision = metastreamHeader.Version;
+				}
 			}
 
 			// A client writing $metadata directly to a metastream goes through the batch above (not
@@ -398,18 +387,21 @@ partial class Streams {
 	// uncommitted batch, then (2) committed state via a single in-transaction lookup on the write connection (already
 	// pinned to the partition's schema). A malformed payload or a target event that does not exist (dangling link) is
 	// rejected with InvalidArgument — a deliberate divergence from KurrentDB's permissive, lazily-resolved links.
+	//
+	// Notes:
+	// - The link payload bytes are stored VERBATIM (the client's authored name, prefixed in a non-public partition);
+	//   only the lookup target is normalized here. This keeps GetStreamMetadata/raw reads returning exactly what the
+	//   client wrote, while the materialized link_target_position + DenormalizeForClient give correct resolution. The
+	//   read-time fallback (ResolveLink) normalizes identically, so both paths agree.
+	// - Only BACKWARD same-batch references resolve (a target earlier in this batch). A forward reference to a
+	//   not-yet-emitted later event of the same batch is rejected as dangling — atomic forward self-links are not
+	//   supported (another divergence from KurrentDB); reorder the events so the target precedes the link.
 	private long ResolveUserLinkTargetPosition(PartitionWriter writer, DbCommand command, byte[] linkData,
 		StreamName currentStream, Dictionary<long, long> currentStreamBatchPositions) {
 		var text = Encoding.UTF8.GetString(linkData);
-		var at = text.IndexOf('@');
-		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var targetRevision) || targetRevision < 0) {
+		if (!TryParseLinkPayload(text, writer.Schema, out var targetRevision, out var targetName)) {
 			throw RpcExceptions.MalformedLinkPayload(text);
 		}
-
-		// The link target is named on the wire with the client-facing (prefixed) name; normalize to the in-schema
-		// form so the lookup matches how the target stream is stored inside this partition's schema.
-		var targetStorageName = NormalizeForStorage(text[(at + 1)..], writer.Schema);
-		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetStorageName));
 
 		// Same-batch backward reference: a link to an earlier event of the very stream being appended. Those rows are
 		// not committed yet, so they are invisible to the DB lookup below; serve them from the batch's own positions.

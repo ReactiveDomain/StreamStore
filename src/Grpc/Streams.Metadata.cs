@@ -193,6 +193,23 @@ partial class Streams {
 	// verbatim GetStreamMetadata read still deserializes, without inventing a $maxAge/$tb the user never set.
 	private static readonly byte[] EmptyMetadataJson = "{}"u8.ToArray();
 
+	// Records a stream's un-delete (recreate): writes a $streamUndeleted marker carrying the stream's preserved
+	// metadata as-is (so $maxCount/$acl and any real $tb survive — NO recreate truncate floor is forced, the
+	// pre-delete events are restored), mirrors that metadata onto the streams row, and flips state back to Active.
+	// `metastream` is where the marker is written; `streamToActivate` is the user stream whose state flips. Returns
+	// the new log position and the metastream's header (its version after the marker). Shared by both un-delete entry
+	// points (append-to-stream recreate and direct-metadata recreate) so the transition is written identically.
+	private (long position, StreamHeaderCacheEntry header) WriteUndeleteTransition(
+		PartitionWriter writer, DbCommand command, StreamName metastream, StreamName streamToActivate, long position) {
+		var existingMeta = GetLatestMetadataJson(command, streamToActivate);
+		var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+		var result = WriteMetastreamEvent(writer, command, metastream,
+			Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
+			restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);
+		SetState(command, streamToActivate, Constants.Streams.StateActive);
+		return result;
+	}
+
 	// Append a single event to a metastream and bump its version. Used for the lifecycle-transition markers
 	// ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted) and any $metadata write. When mirrorMetadata is
 	// set, the event's data is mirrored onto the original stream's $maxCount/$truncate_before columns.

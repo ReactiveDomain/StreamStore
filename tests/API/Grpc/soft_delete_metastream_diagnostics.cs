@@ -93,9 +93,13 @@ public sealed class soft_delete_metastream_diagnostics : IDisposable {
 		Assert.True(_harness.TryGetHeaderCacheVersion(metastream, out var cachedVersion));
 		Assert.Equal(0, cachedVersion);
 
+		// Appending to a soft-deleted stream's metastream recreates (un-deletes) it: the event lands at revision 1
+		// and the server appends an explicit $streamUndeleted transition marker at revision 2, so the metastream head
+		// — and thus CurrentRevision — is 2 (the next-expected version the client must use).
 		var response = await _harness.AppendAsync(metastream, 0, X);
 		Assert.Equal(AppendResp.ResultOneofCase.Success, response.ResultCase);
-		Assert.Equal(1ul, response.Success.CurrentRevision);
+		Assert.Equal(2ul, response.Success.CurrentRevision);
+		Assert.Equal(2, _harness.QueryStreamVersion(metastream));
 	}
 
 	public void Dispose() => _harness.Dispose();

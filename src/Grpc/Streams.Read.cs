@@ -209,20 +209,29 @@ partial class Streams {
 			(byte[])reader.GetValue(o + 6),
 			(byte[])reader.GetValue(o + 7));
 
+	// Parses a link payload "{revision}@{target}" into its revision and the target's in-schema StreamName (the name
+	// is normalized for the partition, matching how it is stored). Returns false for a malformed payload — no '@', or
+	// a non-numeric / negative revision. Shared by the read-time fallback (ResolveLink) and the append-time validation
+	// (ResolveUserLinkTargetPosition) so the two never disagree on the link grammar or normalization.
+	private static bool TryParseLinkPayload(string payload, string partition, out long revision, out StreamName target) {
+		target = default;
+		var at = payload.IndexOf('@');
+		if (at <= 0 || !long.TryParse(payload.AsSpan(0, at), out revision) || revision < 0) {
+			revision = -1;
+			return false;
+		}
+
+		target = StreamName.Create(ByteString.CopyFromUtf8(NormalizeForStorage(payload[(at + 1)..], partition)));
+		return true;
+	}
+
 	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData, string partition) {
-		var text = Encoding.UTF8.GetString(linkData);
-		var at = text.IndexOf('@');
-		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var eventNumber)) {
+		if (!TryParseLinkPayload(Encoding.UTF8.GetString(linkData), partition, out var eventNumber, out var targetName)) {
 			return null;
 		}
 
-		// Normalize the payload's target name to the in-schema (prefix-stripped) form before lookup, then re-add the
-		// prefix for the client-facing StreamIdentifier. System links store prefix-free names already (no-op), but a
-		// user-authored link payload carries the client's prefixed name in a non-public partition — normalizing here
-		// keeps this fallback consistent with the append-time fast path (ResolveUserLinkTargetPosition).
-		var targetStorageName = NormalizeForStorage(text[(at + 1)..], partition);
-		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetStorageName));
-		var clientName = DenormalizeForClient(targetStorageName, partition);
+		// Re-add the prefix for the client-facing StreamIdentifier (no-op in the public partition).
+		var clientName = DenormalizeForClient(targetName.OriginalName, partition);
 
 		// One streams-row read for the target's deleted/version/visibility, mirroring the direct-read path
 		// (C1) — replaces the former IsStreamDeleted + GetStreamVersion + GetReadVisibility per-link trio.
