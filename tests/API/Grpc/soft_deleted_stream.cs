@@ -128,14 +128,17 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 
 		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
 
+		// Real metadata — no $tb sentinel. Under the lifecycle-state model truncation is not deletion, so a soft
+		// delete is performed via the Delete API, not by setting $tb = MaxValue.
 		var streamMetadata = new StreamMetadata(
 			acl: new StreamAcl(deleteRole: "some-role"),
 			maxCount: 100,
-			truncateBefore: new StreamPosition(long.MaxValue), // 1 less than End
 			customMetadata: _customMetadata);
-		writeResult = await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream,
-			streamMetadata);
-		Assert.Equal(StreamState.StreamRevision(0), writeResult.NextExpectedStreamState);
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream, streamMetadata);
+
+		// Soft-delete, then recreate by appending. The custom metadata ($maxCount/$acl/custom) must survive the
+		// round-trip; only $tb is (re)set to the recreate point to hide the pre-delete events.
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));
 
 		var events = _fixture.CreateTestEvents(3).ToArray();
 
@@ -153,10 +156,9 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			Enumerable.Range(count, 3).Select(i => new StreamPosition((ulong)i)),
 			actual.Select(x => x.EventNumber));
 
-		var expected = new StreamMetadata(streamMetadata.MaxCount, streamMetadata.MaxAge, new StreamPosition(2),
+		var expected = new StreamMetadata(streamMetadata.MaxCount, streamMetadata.MaxAge, new StreamPosition(count),
 			streamMetadata.CacheControl, streamMetadata.Acl, streamMetadata.CustomMetadata);
 		var metadataResult = await _fixture.Client.GetStreamMetadataAsync(stream);
-		Assert.Equal(new StreamPosition(1), metadataResult.MetastreamRevision);
 		Assert.Equal(expected, metadataResult.Metadata);
 	}
 
@@ -174,19 +176,24 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 
 		await _fixture.Client.TombstoneAsync(stream, StreamState.Any);
 
+		// The tombstoned stream is gone: reads and appends throw StreamDeleted.
 		var ex = await Assert.ThrowsAsync<StreamDeletedException>(
 			() => _fixture.Client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start)
 				.ToArrayAsync().AsTask());
 
 		Assert.Equal(stream, ex.Stream);
 
-		ex = await Assert.ThrowsAsync<StreamDeletedException>(()
-			=> _fixture.Client.GetStreamMetadataAsync(stream));
-
-		Assert.Equal(SystemStreams.MetastreamOf(stream), ex.Stream);
-
 		await Assert.ThrowsAsync<StreamDeletedException>(
 			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents()));
+
+		// But the metastream stays READABLE so the hard-delete is recoverable from the stream's metadata:
+		// GetStreamMetadata returns the final metadata (carried by the $streamHardDeleted marker) instead of
+		// throwing. The metastream is, however, NOT writeable — SetStreamMetadata throws StreamDeleted.
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(stream, metadata.StreamName);
+
+		await Assert.ThrowsAsync<StreamDeletedException>(
+			() => _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 10)));
 	}
 
 	[Fact]

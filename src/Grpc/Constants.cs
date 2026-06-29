@@ -50,8 +50,16 @@ public static class Constants {
 		// Reserved type ESDB uses for link events (e.g. $et-/$ce- index entries pointing at a source event).
 		public const string LinkTo = "$>";
 
-		// Marker record written when a stream is hard-deleted (tombstoned).
+		// Tombstone record written into the stream itself when it is hard-deleted (ESDB-compatible).
 		public const string StreamDeleted = "$streamDeleted";
+
+		// Explicit lifecycle-transition records appended to the impacted stream's metastream ($$<stream>) as each
+		// transition occurs. Their data is the stream's current metadata JSON (so the client's verbatim
+		// GetStreamMetadata read still returns the metadata), while the event type names the transition — making
+		// the metastream a labelled, additive history of the stream's lifecycle.
+		public const string StreamSoftDeleted = "$streamSoftDeleted";
+		public const string StreamUndeleted = "$streamUndeleted";
+		public const string StreamHardDeleted = "$streamHardDeleted";
 
 		// Event type for the JSON metadata record written to a stream's metastream ($$<stream>).
 		public const string StreamMetadata = "$metadata";
@@ -61,8 +69,19 @@ public static class Constants {
 		// Prefix identifying a metastream. The metadata for "foo" lives in stream "$$foo".
 		public const string MetastreamPrefix = "$$";
 
-		// TruncateBefore sentinel marking a soft-deleted stream (EventNumber.DeletedStream in ESDB).
-		// A stream is soft-deleted iff its latest metadata's $tb equals this value.
+		// Global stream-enumeration index: one "0@<stream>" $> link per stream, emitted when the stream is
+		// created (its event 0 is written) — mirrors ESDB's IndexStreams "$streams" standard projection. Exempt
+		// from truncation/visibility like other $-prefixed streams.
+		public const string StreamsIndex = "$streams";
+
+		// Current lifecycle state, materialized as the single `state` column on the streams read-model row.
+		public const int StateActive = 0;
+		public const int StateSoftDeleted = 1;
+		public const int StateHardDeleted = 2;
+
+		// Legacy ESDB soft-delete sentinel. No longer written or used for runtime soft-delete detection
+		// (that is the soft_deleted column now); retained only so the dev-DB migration can recognize and
+		// rewrite pre-existing on-disk soft-deletes that used this convention.
 		public const long DeletedStreamTruncateBefore = long.MaxValue;
 	}
 

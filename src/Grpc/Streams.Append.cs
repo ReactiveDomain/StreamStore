@@ -244,7 +244,7 @@ partial class Streams {
 		command.Parameters.Clear();
 		command.CommandText =
 			"""
-			SELECT id_internal, version, deleted
+			SELECT id_internal, version, state
 			FROM streams
 			WHERE id = @id;
 			""";
@@ -253,7 +253,10 @@ partial class Streams {
 		using var reader = command.ExecuteReaderLogged(_logger);
 		if (reader.Read()) {
 			command.Parameters.Clear();
-			return (reader.GetInt64(0), reader.GetInt64(1), position, reader.GetInt64(2) != 0);
+			// The cached/threaded "deleted" flag means hard-deleted (a tombstone blocks writes); soft-delete is
+			// detected separately from the state column where the recreate decision is made.
+			var deleted = ToInt(reader.GetValue(2)) == Constants.Streams.StateHardDeleted;
+			return (reader.GetInt64(0), reader.GetInt64(1), position, deleted);
 		}
 
 		reader.Close();

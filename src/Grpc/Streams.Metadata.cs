@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Google.Protobuf;
@@ -17,6 +18,10 @@ partial class Streams {
 		StreamName.Create(ByteString.CopyFromUtf8(
 			metastream.OriginalName[Constants.Streams.MetastreamPrefix.Length..]));
 
+	// The stream's current metadata = the data of the LATEST metastream event, whatever its type. Besides
+	// $metadata writes, the lifecycle-transition events ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted)
+	// also carry the current metadata JSON as their data, so reading the newest event (no type filter) always
+	// yields the live metadata — and stays consistent with the client, which reads that same newest event.
 	private byte[]? GetLatestMetadataJson(DbCommand command, StreamName streamName) {
 		var metastream = MetastreamOf(streamName);
 		command.Parameters.Clear();
@@ -24,12 +29,11 @@ partial class Streams {
 			"""
 			SELECT m.data
 			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-			WHERE s.id = @id AND m.type = @type
+			WHERE s.id = @id
 			ORDER BY m.stream_version DESC
 			LIMIT 1;
 			""";
 		command.AddWithValue("@id", metastream.HashedName);
-		command.AddWithValue("@type", Constants.EventTypes.StreamMetadata);
 
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
@@ -67,11 +71,28 @@ partial class Streams {
 		};
 	}
 
-	private long GetTruncateBefore(DbCommand command, StreamName streamName) =>
-		ReadMetadataLong(GetLatestMetadataJson(command, streamName), Constants.MetadataKeys.TruncateBefore) ?? -1;
+	// Current lifecycle state from the single materialized `state` column (Active/SoftDeleted/HardDeleted).
+	// Replaces the ESDB $tb=MaxValue soft-delete sentinel, keeping truncation ($tb) and deletion orthogonal and
+	// letting the metastream retain the real $maxCount/$acl metadata across a soft delete.
+	private int GetState(DbCommand command, StreamName streamName) {
+		command.Parameters.Clear();
+		command.CommandText = "SELECT state FROM streams WHERE id = @id;";
+		command.AddWithValue("@id", streamName.HashedName);
+		var result = command.ExecuteScalarLogged(_logger);
+		command.Parameters.Clear();
+		return result switch {
+			long l => (int)l,
+			int i => i,
+			short s => s,
+			_ => Constants.Streams.StateActive
+		};
+	}
 
 	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
-		GetTruncateBefore(command, streamName) == Constants.Streams.DeletedStreamTruncateBefore;
+		GetState(command, streamName) == Constants.Streams.StateSoftDeleted;
+
+	private bool IsHardDeleted(DbCommand command, StreamName streamName) =>
+		GetState(command, streamName) == Constants.Streams.StateHardDeleted;
 
 	// Single-query read state for the read paths: the hard-deleted flag, last version, and the visibility floor /
 	// soft-delete flag — all from the stream's own materialized row (version/deleted/max_count/truncate_before).
@@ -85,24 +106,23 @@ partial class Streams {
 	private (long Version, bool Deleted, long MinVisible, bool SoftDeleted) GetStreamReadState(
 		DbCommand command, StreamName streamName) {
 		command.Parameters.Clear();
-		command.CommandText = "SELECT version, deleted, max_count, truncate_before FROM streams WHERE id = @id;";
+		command.CommandText =
+			"SELECT version, state, max_count, truncate_before FROM streams WHERE id = @id;";
 		command.AddWithValue("@id", streamName.HashedName);
 
 		long version = -1;
 		var deleted = false;
+		var softDeleted = false;
 		long? maxCount = null;
 		long? truncateBefore = null;
 
 		using (var reader = command.ExecuteReaderLogged(_logger)) {
 			if (reader.Read()) {
 				version = reader.GetInt64(0);
-				// deleted is smallint on Postgres, integer on SQLite — read provider-agnostically.
-				deleted = reader.GetValue(1) switch {
-					long l => l != 0,
-					int i => i != 0,
-					short s => s != 0,
-					_ => false
-				};
+				// state is smallint on Postgres, integer on SQLite — read provider-agnostically.
+				var state = ToInt(reader.GetValue(1));
+				deleted = state == Constants.Streams.StateHardDeleted;
+				softDeleted = state == Constants.Streams.StateSoftDeleted;
 				maxCount = reader.IsDBNull(2) ? null : reader.GetInt64(2);
 				truncateBefore = reader.IsDBNull(3) ? null : reader.GetInt64(3);
 			}
@@ -116,11 +136,20 @@ partial class Streams {
 			return (version, deleted, 0, false);
 		}
 
+		// truncate_before is truncation-only now (deletion is the soft_deleted column), so the floor is purely
+		// the visibility window — no MaxValue-as-delete sentinel.
 		var tb = truncateBefore ?? 0;
 		var mc = maxCount ?? -1;
 		var minByCount = mc > 0 && version >= 0 ? Math.Max(0, version - mc + 1) : 0;
-		return (version, deleted, Math.Max(tb, minByCount), tb == Constants.Streams.DeletedStreamTruncateBefore);
+		return (version, deleted, Math.Max(tb, minByCount), softDeleted);
 	}
+
+	private static int ToInt(object value) => value switch {
+		long l => (int)l,
+		int i => i,
+		short s => s,
+		_ => 0
+	};
 
 	// Materialize the visibility-relevant metadata ($maxCount/$tb) onto the original stream's row so reads can
 	// compute the visibility floor inline (and link resolution can filter via a self-join) instead of issuing a
@@ -159,10 +188,10 @@ partial class Streams {
 		}
 	}
 
-	private static byte[] BuildSoftDeleteMetadata() =>
-		JsonSerializer.SerializeToUtf8Bytes(new JsonObject {
-			[Constants.MetadataKeys.TruncateBefore] = Constants.Streams.DeletedStreamTruncateBefore
-		});
+	// An empty JSON metadata object. Used when soft-deleting a stream that had no prior $metadata: re-asserting
+	// "{}" (rather than nothing) keeps a readable $metadata event as the metastream's latest so the client's
+	// verbatim GetStreamMetadata read still deserializes, without inventing a $maxAge/$tb the user never set.
+	private static readonly byte[] EmptyMetadataJson = "{}"u8.ToArray();
 
 	private static byte[] WithTruncateBefore(byte[]? existing, long truncateBefore) {
 		JsonObject node;
@@ -176,9 +205,12 @@ partial class Streams {
 		return JsonSerializer.SerializeToUtf8Bytes(node);
 	}
 
-	private (long position, StreamHeaderCacheEntry header) WriteMetadataEvent(
-		PartitionWriter writer, DbCommand command, StreamName metastream, byte[] data, long lastUsedPosition,
-		bool bypassStreamHeaderCache = false) {
+	// Append a single event to a metastream and bump its version. Used for the lifecycle-transition markers
+	// ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted) and any $metadata write. When mirrorMetadata is
+	// set, the event's data is mirrored onto the original stream's $maxCount/$truncate_before columns.
+	private (long position, StreamHeaderCacheEntry header) WriteMetastreamEvent(
+		PartitionWriter writer, DbCommand command, StreamName metastream, string eventType, string contentType,
+		byte[] data, long lastUsedPosition, bool mirrorMetadata, bool bypassStreamHeaderCache = false) {
 		var (metaStreamIdInternal, metaVersion, _, deleted) = bypassStreamHeaderCache
 			? GetOrCreateStreamHeaderFromDb(writer, command, metastream)
 			: GetOrCreateStreamHeader(writer, command, metastream);
@@ -205,16 +237,27 @@ partial class Streams {
 		command.AddWithValue("@position", position);
 		command.AddWithValue("@streamVersion", newVersion);
 		command.AddWithValue("@createdUtc", _systemClock.UtcNow.ToString("O"));
-		command.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationJson);
-		command.AddWithValue("@type", Constants.EventTypes.StreamMetadata);
+		command.AddWithValue("@contentType", contentType);
+		command.AddWithValue("@type", eventType);
 		command.AddWithValue("@data", data);
 		command.AddWithValue("@metadata", Array.Empty<byte>());
 
 		command.ExecuteNonQueryLogged(_logger);
 		command.Parameters.Clear();
 
-		MirrorMetadataToStreamRow(command, OriginalStreamOf(metastream), data);
+		if (mirrorMetadata) {
+			MirrorMetadataToStreamRow(command, OriginalStreamOf(metastream), data);
+		}
 
 		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, deleted));
+	}
+
+	private void SetState(DbCommand command, StreamName streamName, int state) {
+		command.Parameters.Clear();
+		command.CommandText = "UPDATE streams SET state = @state WHERE id = @id;";
+		command.AddWithValue("@state", state);
+		command.AddWithValue("@id", streamName.HashedName);
+		command.ExecuteNonQueryLogged(_logger);
+		command.Parameters.Clear();
 	}
 }

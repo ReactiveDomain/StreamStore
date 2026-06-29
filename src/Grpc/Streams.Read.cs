@@ -270,7 +270,7 @@ partial class Streams {
 		$"""
 		 , m.link_target_position, ts.id_original,
 		   t.event_id, t.stream_version, t.position, t.type, t.content_type, t.created_utc, t.data, t.metadata,
-		   CASE WHEN t.position IS NOT NULL AND ts.deleted = 0 AND t.stream_version >= {VisibilityFloorExpr}
+		   CASE WHEN t.position IS NOT NULL AND ts.state = 0 AND t.stream_version >= {VisibilityFloorExpr}
 		        THEN 1 ELSE 0 END
 		 """;
 
@@ -376,6 +376,13 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
+		// Soft-deleted streams read as NotFound regardless of whether their (still physically present) events
+		// would otherwise be visible — soft-delete is the soft_deleted flag now, not a $tb=MaxValue floor.
+		if (softDeleted) {
+			yield return new ReadResp { StreamNotFound = new() { StreamIdentifier = streamIdentifier } };
+			yield break;
+		}
+
 		var requestedStart = start == -1 ? long.MaxValue : start;
 		var effectiveStart = Math.Max(requestedStart, minVisible);
 
@@ -402,6 +409,18 @@ partial class Streams {
 				yield return new ReadResp {
 					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
 				};
+				yield break;
+			}
+
+			// Stream exists (Active) but every event is hidden by the visibility floor (e.g. $tb past the end).
+			// KurrentDB parity: an empty success — NextEventNumber = lastVersion + 1 and LastStreamPosition =
+			// lastVersion — never StreamNotFound (truncation can no longer masquerade as deletion).
+			if (compatibility >= 1) {
+				if (requestedStart != lastVersion + 1) {
+					yield return new ReadResp { FirstStreamPosition = (ulong)(lastVersion + 1) };
+				}
+
+				yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 			}
 
 			yield break;
@@ -447,6 +466,11 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
+		if (softDeleted) {
+			yield return new ReadResp { StreamNotFound = new() { StreamIdentifier = streamIdentifier } };
+			yield break;
+		}
+
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
 			$"""
@@ -471,6 +495,13 @@ partial class Streams {
 				yield return new ReadResp {
 					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
 				};
+				yield break;
+			}
+
+			// Active stream, all events hidden by the floor: KurrentDB backward returns an empty success with
+			// NextEventNumber = -1, so emit LastStreamPosition only (no FirstStreamPosition).
+			if (compatibility >= 1) {
+				yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 			}
 
 			yield break;

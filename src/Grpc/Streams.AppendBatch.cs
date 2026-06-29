@@ -67,6 +67,13 @@ partial class Streams {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
 
+			// A hard-deleted stream's metastream stays READABLE but not WRITEABLE: once the underlying stream is
+			// tombstoned, reject metadata writes to $$<stream> (the metastream row itself is not tombstoned, so it
+			// can still be read for the $streamHardDeleted marker).
+			if (IsMetastream(streamName) && IsHardDeleted(command, OriginalStreamOf(streamName))) {
+				throw RpcExceptions.StreamDeleted(OriginalStreamOf(streamName).OriginalName);
+			}
+
 			var softDeletedStream = !IsMetastream(streamName) && IsSoftDeleted(command, streamName);
 			var softDeletedMeta = IsMetastream(streamName) && IsSoftDeleted(command, OriginalStreamOf(streamName));
 
@@ -116,25 +123,33 @@ partial class Streams {
 			// read the header straight from the DB (bypassStreamHeaderCache) to see the in-transaction version
 			// and avoid a stale-version UNIQUE collision.
 			if (softDeletedStream) {
+				// Recreating (undeleting) a soft-deleted stream: append an explicit $streamUndeleted event whose
+				// data hides the pre-delete events with a real truncate_before while preserving $maxCount/$acl
+				// (soft-delete left the metadata intact), and flip state back to Active.
 				var metastream = MetastreamOf(streamName);
 				var existingMeta = GetLatestMetadataJson(command, streamName);
-				(position, var metastreamHeader) = WriteMetadataEvent(writer, command, metastream,
+				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
+					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
 					WithTruncateBefore(existingMeta, revisionBeforeAppend + 1), position,
-					bypassStreamHeaderCache: true);
+					mirrorMetadata: true, bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[metastream.HashedName] = metastreamHeader;
+				SetState(command, streamName, Constants.Streams.StateActive);
 			} else if (softDeletedMeta) {
 				var originalStream = OriginalStreamOf(streamName);
 				var recreateFrom = GetStreamVersion(command, originalStream) + 1;
 				var existingMeta = GetLatestMetadataJson(command, originalStream);
-				(position, var metastreamHeader) = WriteMetadataEvent(writer, command, streamName,
-					WithTruncateBefore(existingMeta, recreateFrom), position, bypassStreamHeaderCache: true);
+				(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, streamName,
+					Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
+					WithTruncateBefore(existingMeta, recreateFrom), position,
+					mirrorMetadata: true, bypassStreamHeaderCache: true);
 				plan.UpdatedHeaders[streamName.HashedName] = metastreamHeader;
+				SetState(command, originalStream, Constants.Streams.StateActive);
 			}
 
 			// A client writing $metadata directly to a metastream goes through the batch above (not
-			// WriteMetadataEvent), so mirror the resulting visibility metadata onto the original stream's row here.
-			// The softDeletedMeta branch already mirrored via WriteMetadataEvent, so skip it to avoid a double write;
-			// and reuse the just-written metadata bytes from the batch rather than re-reading them from the DB.
+			// WriteMetastreamEvent), so mirror the resulting visibility metadata onto the original stream's row here.
+			// The softDeletedMeta branch already mirrored via WriteMetastreamEvent, so skip it to avoid a double
+			// write; and reuse the just-written metadata bytes from the batch rather than re-reading them from the DB.
 			if (IsMetastream(streamName) && !softDeletedMeta) {
 				byte[]? latestMetadata = null;
 				for (var i = events.Count - 1; i >= 0; i--) {
@@ -209,6 +224,19 @@ partial class Streams {
 				GetOrCreateStreamHeader(writer, command, categoryStreamName, batchOverlay);
 		}
 
+		// $streams is the stream-enumeration index (mirrors ESDB's IndexStreams "$streams" standard projection):
+		// when a (non-system) stream is created — i.e. its event 0 is written — emit one $> link "0@<stream>" into
+		// $streams. `revision` here is the stream's version BEFORE this append, so revision < 0 means a brand-new
+		// stream. Resolve the $streams header once up front.
+		var writeStreamsIndexLink = revision < 0 && !streamName.OriginalName.StartsWith('$');
+		var streamsIndexName = StreamName.Create(ByteString.CopyFromUtf8(Constants.Streams.StreamsIndex));
+		long streamsIndexStreamIdInternal = 0;
+		long streamsIndexVersion = -1;
+		if (writeStreamsIndexLink) {
+			(streamsIndexStreamIdInternal, streamsIndexVersion, _, _) =
+				GetOrCreateStreamHeader(writer, command, streamsIndexName, batchOverlay);
+		}
+
 		try {
 			foreach (var (eventId, eventType, contentType, data, metadata) in events) {
 				var refEventId = eventId;
@@ -281,6 +309,25 @@ partial class Streams {
 							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, false);
 						updatedHeaders[categoryStreamName.HashedName] =
 							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, false);
+					}
+
+					if (writeStreamsIndexLink && userRevision == 0) {
+						var siRevision = ++streamsIndexVersion;
+						var siPosition = ++position;
+						AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
+							dataList, metadataList, linkTargetPositions,
+							_streamsIndexDeterministicGuidGenerator.Create(
+								Encoding.UTF8.GetBytes(streamName.OriginalName)).ToByteArray(),
+							streamsIndexStreamIdInternal, siRevision, siPosition, createdUtc,
+							Constants.Metadata.ContentTypes.ApplicationOctetStream, Constants.EventTypes.LinkTo,
+							Encoding.UTF8.GetBytes($"0@{streamName.OriginalName}"), Array.Empty<byte>(), userPosition);
+
+						streamFinalVersion[streamsIndexStreamIdInternal] = siRevision;
+						streamFinalPosition[streamsIndexStreamIdInternal] = siPosition;
+						batchOverlay[streamsIndexName.HashedName] =
+							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, false);
+						updatedHeaders[streamsIndexName.HashedName] =
+							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, false);
 					}
 
 					streamFinalVersion[streamIdInternal] = userRevision;

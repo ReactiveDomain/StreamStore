@@ -55,7 +55,17 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
-		if (expectedVersion != -2 && expectedVersion != revision) {
+		// Mirror soft Delete's expected-version decoding (Any / StreamExists / NoStream / exact). The previous
+		// `expectedVersion != -2 && expectedVersion != revision` decoded only Any, so Tombstone(StreamExists)
+		// on an existing stream computed `-4 != revision` and wrongly threw — KurrentDB lets it succeed.
+		var versionOk = expectedVersion switch {
+			-2 => true,            // Any
+			-4 => revision >= 0,   // StreamExists
+			-1 => revision < 0,    // NoStream
+			_ => expectedVersion == revision
+		};
+
+		if (!versionOk) {
 			throw RpcExceptions.WrongExpectedVersion("tombstone", streamName.OriginalName, expectedVersion, revision);
 		}
 
@@ -70,7 +80,7 @@ partial class Streams {
 				@eventId, @id, @position, @streamVersion, @createdUtc, @contentType, @type, @data, @metadata
 			);
 			UPDATE streams
-			SET deleted = 1
+			SET state = @state
 			WHERE id_internal = @id;
 			""";
 		command.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
@@ -82,23 +92,28 @@ partial class Streams {
 		command.AddWithValue("@type", Constants.EventTypes.StreamDeleted);
 		command.AddWithValue("@data", Array.Empty<byte>());
 		command.AddWithValue("@metadata", Array.Empty<byte>());
+		command.AddWithValue("@state", Constants.Streams.StateHardDeleted);
 
 		command.ExecuteNonQueryLogged(_logger);
 
 		command.Parameters.Clear();
 
+		// Record the hard-delete explicitly in the metastream (data = the stream's final metadata) and leave the
+		// metastream READABLE — GetStreamMetadata on a tombstoned stream returns this $streamHardDeleted marker.
+		// The metastream is made read-only by the original stream's HardDeleted state (see the metastream write
+		// guard in AppendStreamCore), not by tombstoning the metastream row itself.
 		var metastream = MetastreamOf(streamName);
-		GetOrCreateStreamHeader(writer, command, metastream);
-		command.CommandText = "UPDATE streams SET deleted = 1 WHERE id = @metaId;";
-		command.AddWithValue("@metaId", metastream.HashedName);
-		command.ExecuteNonQueryLogged(_logger);
+		var existingMeta = GetLatestMetadataJson(command, streamName);
+		var finalMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+		(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
+			Constants.EventTypes.StreamHardDeleted, Constants.Metadata.ContentTypes.ApplicationJson, finalMeta,
+			position, mirrorMetadata: false, bypassStreamHeaderCache: true);
 
-		command.Parameters.Clear();
 		transaction.Commit();
 		CommitWritePosition(writer, position);
 
 		RemoveStreamHeaderCache(writer, streamName);
-		RemoveStreamHeaderCache(writer, metastream);
+		PutStreamHeaderCache(writer, metastream, metastreamHeader);
 
 		_activity.Writer.TryWrite(default);
 
@@ -139,8 +154,18 @@ partial class Streams {
 		if (revision < 0 && GetStreamVersion(command, metastream) < 0) {
 			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
 		}
-		(var position, var metastreamHeader) = WriteMetadataEvent(writer, command, metastream, BuildSoftDeleteMetadata(),
-			GetLastUsedGlobalPosition(writer, command), bypassStreamHeaderCache: true);
+		// Soft-delete is an explicit lifecycle transition: append a $streamSoftDeleted event to the metastream
+		// whose DATA is the stream's current metadata (so the client's verbatim GetStreamMetadata still returns
+		// $maxCount/$acl/custom — nothing is clobbered and no $tb=MaxValue sentinel is introduced), and flip the
+		// state column to SoftDeleted (which is what makes reads return NotFound). The metastream write advances
+		// the metastream revision and the log position.
+		var existingMeta = GetLatestMetadataJson(command, streamName);
+		var currentMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+		(var position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
+			Constants.EventTypes.StreamSoftDeleted, Constants.Metadata.ContentTypes.ApplicationJson, currentMeta,
+			GetLastUsedGlobalPosition(writer, command), mirrorMetadata: true, bypassStreamHeaderCache: true);
+
+		SetState(command, streamName, Constants.Streams.StateSoftDeleted);
 
 		transaction.Commit();
 		CommitWritePosition(writer, position);

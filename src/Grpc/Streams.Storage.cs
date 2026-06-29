@@ -54,7 +54,7 @@ partial class Streams {
 			    id_internal             integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
 			    version                 integer     NOT NULL DEFAULT -1 CHECK (version >= -1),
 			    position                integer     NOT NULL DEFAULT -1,
-			    deleted                 integer     NOT NULL DEFAULT 0,
+			    state                   integer     NOT NULL DEFAULT 0,
 			    max_age                 integer     NULL,
 			    max_count               integer     NULL,
 			    truncate_before         integer     NULL
@@ -80,6 +80,33 @@ partial class Streams {
 			);
 			""";
 		command.ExecuteNonQueryLogged(_logger);
+
+		MigrateSqliteStateColumn(command);
+	}
+
+	// Dev-DB migration: fold the older `deleted` flag (and the legacy ESDB $tb=MaxValue soft-delete sentinel)
+	// into the single `state` column. SQLite has no ADD COLUMN IF NOT EXISTS, so probe PRAGMA table_info first.
+	private void MigrateSqliteStateColumn(DbCommand command) {
+		command.Parameters.Clear();
+		command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('streams') WHERE name = 'state';";
+		var hasColumn = command.ExecuteScalarLogged(_logger) switch {
+			long l => l > 0,
+			int i => i > 0,
+			_ => false
+		};
+		if (hasColumn) {
+			return;
+		}
+
+		command.CommandText =
+			$"""
+			ALTER TABLE streams ADD COLUMN state integer NOT NULL DEFAULT 0;
+			UPDATE streams SET state = {Constants.Streams.StateHardDeleted} WHERE deleted <> 0;
+			UPDATE streams SET state = {Constants.Streams.StateSoftDeleted}, truncate_before = NULL
+			    WHERE state = {Constants.Streams.StateActive}
+			      AND truncate_before = {Constants.Streams.DeletedStreamTruncateBefore};
+			""";
+		command.ExecuteNonQueryLogged(_logger);
 	}
 
 	// Provision one partition schema (idempotent): create the schema, pin search_path to it, and create its tables,
@@ -102,12 +129,26 @@ partial class Streams {
 			    id_internal     bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 			    version         bigint      NOT NULL DEFAULT -1 CHECK (version >= -1),
 			    position        bigint      NOT NULL DEFAULT -1,
-			    deleted         smallint    NOT NULL DEFAULT 0,
+			    state           smallint    NOT NULL DEFAULT 0,
 			    max_age         bigint      NULL,
 			    max_count       bigint      NULL,
 			    truncate_before bigint      NULL,
 			    CONSTRAINT uq_streams_id UNIQUE (id)
 			);
+
+			-- Dev-DB migration: fold the older `deleted` flag and the legacy $tb=MaxValue soft-delete sentinel
+			-- into the single `state` column (Active=0, SoftDeleted=1, HardDeleted=2).
+			ALTER TABLE streams ADD COLUMN IF NOT EXISTS state smallint NOT NULL DEFAULT 0;
+			DO $$
+			BEGIN
+			    IF EXISTS (SELECT 1 FROM information_schema.columns
+			               WHERE table_schema = current_schema()
+			                 AND table_name = 'streams' AND column_name = 'deleted') THEN
+			        UPDATE streams SET state = 2 WHERE deleted <> 0;
+			    END IF;
+			END $$;
+			UPDATE streams SET state = 1, truncate_before = NULL
+			    WHERE state = 0 AND truncate_before = 9223372036854775807;
 
 			CREATE INDEX IF NOT EXISTS ix_id_original ON streams (id_original);
 

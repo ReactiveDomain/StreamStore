@@ -14,6 +14,7 @@ namespace PowerModels.Persistence.Grpc;
 public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBase, IDisposable {
 	private const string EventTypeNamespace = "3A7AA7B9-8DD8-4E30-B7FF-D48119160A74";
 	private const string CategoryNamespace = "B1F3E8C7-9F2B-4C1A-9C0B-5D2E6F8A9C3D";
+	private const string StreamsIndexNamespace = "C2E4F1A8-3B6D-4E2F-A1C9-7D8E0F2A4B6C";
 
 	private readonly StorageBackend _backend;
 	private readonly int _headerCacheCapacity;
@@ -35,6 +36,9 @@ public partial class Streams : PowerModels.Persistence.Streams.Streams.StreamsBa
 
 	private readonly DeterministicGuidGenerator _categoryDeterministicGuidGenerator = new
 		(Guid.Parse(CategoryNamespace));
+
+	private readonly DeterministicGuidGenerator _streamsIndexDeterministicGuidGenerator =
+		new(Guid.Parse(StreamsIndexNamespace));
 
 	public event EventHandler? OnActivity;
 

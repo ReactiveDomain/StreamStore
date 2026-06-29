@@ -1,0 +1,164 @@
+using System.Text;
+using KurrentDB.Client;
+
+namespace PowerModels.Persistence;
+
+// Behaviours unlocked by modelling stream lifecycle as explicit state (soft_deleted column + $streams feed)
+// instead of the ESDB $tb=MaxValue sentinel: truncation and deletion no longer alias, soft delete preserves
+// metadata, and every transition is recorded in the $streams system feed.
+[Trait("Category", "Network")]
+public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixture> {
+	private readonly Fixture _fixture;
+
+	public stream_lifecycle_state(Fixture fixture) => _fixture = fixture;
+
+	[Fact]
+	public async Task truncate_before_max_value_is_truncation_not_deletion() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(3));
+
+		// $tb = MaxValue is an extreme truncation that hides every event — NOT a soft delete.
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any,
+			new StreamMetadata(truncateBefore: new StreamPosition(long.MaxValue)));
+
+		// The stream still exists: a forward read is an empty success, not StreamNotFound.
+		var events = await _fixture.Client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start)
+			.ToArrayAsync();
+		Assert.Empty(events);
+
+		// And the metadata reads back as a truncation (a recorded $tb) — the stream is not reported as deleted.
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.NotNull(metadata.Metadata.TruncateBefore);
+	}
+
+	[Fact]
+	public async Task soft_delete_preserves_custom_metadata() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		var meta = new StreamMetadata(maxCount: 50, acl: new StreamAcl(deleteRole: "some-role"));
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream, meta);
+
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));
+
+		// Soft-deleted: reads as not found ...
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start).ToArrayAsync().AsTask());
+
+		// ... but the metadata survives intact (it was NOT clobbered by a $tb=MaxValue marker).
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(meta, metadata.Metadata);
+		Assert.Null(metadata.Metadata.TruncateBefore);
+	}
+
+	[Fact]
+	public async Task full_lifecycle_created_softdelete_recreate_truncate_softdelete_harddelete() {
+		var stream = _fixture.GetStreamName();
+
+		// created
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		Assert.Equal(2, (await Read(stream)).Length);
+
+		// soft delete
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
+
+		// written to (recreate): old events hidden, two new events (revisions 2,3) visible
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents(2));
+		Assert.Equal(2, (await Read(stream)).Length);
+
+		// truncated (a real truncation, not a deletion): $tb = 3 leaves only revision 3
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any,
+			new StreamMetadata(truncateBefore: new StreamPosition(3)));
+		Assert.Single(await Read(stream));
+
+		// soft delete again — the truncation metadata survives
+		await _fixture.Client.DeleteAsync(stream, StreamState.Any);
+		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(new StreamPosition(3), metadata.Metadata.TruncateBefore);
+
+		// hard delete — permanent, distinct from soft delete
+		await _fixture.Client.TombstoneAsync(stream, StreamState.Any);
+		await Assert.ThrowsAsync<StreamDeletedException>(() => Read(stream).AsTask());
+	}
+
+	[Fact]
+	public async Task streams_index_records_stream_creation() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+
+		// $streams is the stream-enumeration index: exactly one "0@<stream>" $> link is emitted when the stream
+		// is created (on event 0), mirroring ESDB's IndexStreams projection.
+		var entries = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, Constants.Streams.StreamsIndex, StreamPosition.Start)
+			.ToArrayAsync();
+
+		Assert.Single(entries, e => e.OriginalEvent.EventType == Constants.EventTypes.LinkTo
+			&& Encoding.UTF8.GetString(e.OriginalEvent.Data.ToArray()) == $"0@{stream}");
+	}
+
+	[Fact]
+	public async Task streams_index_link_resolves_to_stream_creation_event() {
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+
+		var resolved = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, Constants.Streams.StreamsIndex, StreamPosition.Start,
+				resolveLinkTos: true)
+			.Where(e => Encoding.UTF8.GetString(e.OriginalEvent.Data.ToArray()) == $"0@{stream}")
+			.ToArrayAsync();
+
+		var entry = Assert.Single(resolved);
+		Assert.NotNull(entry.Event); // link resolved to the target
+		Assert.Equal(stream, entry.Event.EventStreamId);
+		Assert.Equal(new StreamPosition(0), entry.Event.EventNumber);
+	}
+
+	[Fact]
+	public async Task metastream_records_explicit_lifecycle_transition_events() {
+		var stream = _fixture.GetStreamName();
+		var metastream = SystemStreams.MetastreamOf(stream);
+
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream, new StreamMetadata(maxCount: 100));
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));            // soft delete
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents(1)); // undelete
+
+		// The metastream is an additive, labelled history of the lifecycle: $metadata, then $streamSoftDeleted,
+		// then $streamUndeleted.
+		var types = (await _fixture.Client.ReadStreamAsync(Direction.Forwards, metastream, StreamPosition.Start)
+			.ToArrayAsync()).Select(e => e.Event.EventType).ToArray();
+		Assert.Contains(Constants.EventTypes.StreamMetadata, types);
+		Assert.Contains(Constants.EventTypes.StreamSoftDeleted, types);
+		Assert.Contains(Constants.EventTypes.StreamUndeleted, types);
+
+		// Each transition event carries the metadata as its data, so the custom metadata survives the round-trip.
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(100, metadata.Metadata.MaxCount);
+	}
+
+	[Fact]
+	public async Task hard_delete_records_marker_in_readable_but_not_writeable_metastream() {
+		var stream = _fixture.GetStreamName();
+		var metastream = SystemStreams.MetastreamOf(stream);
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(1));
+		await _fixture.Client.TombstoneAsync(stream, StreamState.Any);
+
+		// The metastream stays readable and records the explicit $streamHardDeleted transition.
+		var types = (await _fixture.Client.ReadStreamAsync(Direction.Forwards, metastream, StreamPosition.Start)
+			.ToArrayAsync()).Select(e => e.Event.EventType).ToArray();
+		Assert.Contains(Constants.EventTypes.StreamHardDeleted, types);
+
+		// ... but it is not writeable.
+		await Assert.ThrowsAsync<StreamDeletedException>(() =>
+			_fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 5)));
+	}
+
+	private ValueTask<ResolvedEvent[]> Read(string stream) =>
+		_fixture.Client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start).ToArrayAsync();
+
+	public class Fixture : ESDBClientFixture {
+		protected override Task Given() => Task.CompletedTask;
+		protected override Task When() => Task.CompletedTask;
+	}
+}
