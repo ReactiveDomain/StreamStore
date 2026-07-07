@@ -40,8 +40,22 @@ partial class Streams {
 			using var emptyCommand = writer.Connection.CreateCommand();
 			var (_, emptyRevision, emptyPosition, emptyState) =
 				GetOrCreateStreamHeader(writer, emptyCommand, streamName);
-			if (emptyState == Constants.Streams.StateHardDeleted) {
+
+			// This path serves both genuine zero-event appends and the idempotent-retry re-entry after every
+			// proposed event was stripped as a duplicate. Either way nothing is written, so nothing can un-delete
+			// a soft-deleted stream — returning Success would tell the client its events are stored while the
+			// stream still reads NotFound. Surface the true lifecycle state instead (hard OR soft deleted).
+			if (emptyState != Constants.Streams.StateActive) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			}
+
+			// A tombstoned stream's metastream is read-only; mirror the non-empty path's guard so an empty append
+			// to $$<stream> cannot report the metadata write path open. Owner SOFT delete is deliberately allowed
+			// here: an empty metastream append cannot un-delete, and failing a benign idempotent $metadata retry
+			// after the owner's recreate already committed would be wrong.
+			if (IsMetastream(streamName)
+			    && GetState(emptyCommand, OriginalStreamOf(streamName)) == Constants.Streams.StateHardDeleted) {
+				throw RpcExceptions.StreamDeleted(OriginalStreamOf(streamName).OriginalName);
 			}
 
 			return new AppendResp {
