@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public static class KurrentDbConnection {
 	public static string Require() {

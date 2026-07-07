@@ -1,7 +1,7 @@
 using System.Text.Json;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	private readonly Fixture _fixture;

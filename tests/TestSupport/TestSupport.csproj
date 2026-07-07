@@ -1,6 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<RootNamespace>PowerModels.Persistence.Testing</RootNamespace>
+		<RootNamespace>ReactiveDomain.StreamStore.Testing</RootNamespace>
 		<IsTestProject>false</IsTestProject>
 	</PropertyGroup>
 	<ItemGroup>

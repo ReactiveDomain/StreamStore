@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class read_all_events_backward : IClassFixture<read_all_events_backward.Fixture> {
 	private readonly Fixture _fixture;

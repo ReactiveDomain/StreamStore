@@ -1,7 +1,7 @@
 ﻿using System.Collections;
 using ReactiveDomain;
 
-namespace PowerModels.Persistence {
+namespace ReactiveDomain.StreamStore {
 
 	class SinglyLinkedList : IReadOnlyList<RecordedEvent> {
 		private readonly Node _tail;

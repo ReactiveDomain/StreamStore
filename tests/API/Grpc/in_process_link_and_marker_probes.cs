@@ -1,6 +1,6 @@
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Deterministic in-process (no-timing) white-box probes that need direct SQL / raw-ReadResp access the
 // high-level KurrentDB client can't give:

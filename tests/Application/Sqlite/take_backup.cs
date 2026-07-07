@@ -1,7 +1,7 @@
 using KurrentDB.Client;
 using Microsoft.Data.Sqlite;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class take_backup : IClassFixture<take_backup.Fixture> {

@@ -1,10 +1,10 @@
 using System.Text.RegularExpressions;
 using Google.Protobuf;
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 // Header-scoped schema partitioning for the Postgres backend.
 //

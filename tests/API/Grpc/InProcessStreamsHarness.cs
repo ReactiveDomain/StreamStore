@@ -7,10 +7,10 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using PowerModels.Persistence.Streams;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Streams;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Drives the Streams gRPC service IN-PROCESS (no Kestrel / HTTP2 / ESDB client), so tests can
 // build appends with exact event ids and expected versions and read the results back deterministically

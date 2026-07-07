@@ -2,7 +2,7 @@ using Grpc.Core;
 using Grpc.Core.Interceptors;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 /// <summary>
 /// gRPC metadata header that selects the Postgres partition (schema) for a request. Absent → the default

@@ -8,13 +8,13 @@ using System.Text;
 using Google.Protobuf;
 using Grpc.Core;
 using KurrentDB.Client;
-using PowerModels.Persistence.Streams;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.AllOptions;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.StreamOptions;
+using ReactiveDomain.StreamStore.Streams;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types.AllOptions;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types.StreamOptions;
 using RecordedEvent = (
-	PowerModels.Persistence.StreamIdentifier streamName,
+	ReactiveDomain.StreamStore.StreamIdentifier streamName,
 	KurrentDB.Client.Uuid eventId,
 	ulong eventNumber,
 	ulong position,
@@ -26,7 +26,7 @@ using RecordedEvent = (
 using Uuid = KurrentDB.Client.Uuid;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private static readonly ReadResp CaughtUpResponse = new() {

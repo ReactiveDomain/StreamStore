@@ -1,7 +1,7 @@
 using KurrentDB.Client;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // In-process invariants for soft-delete metastream naming, DB rows, and the write-through header cache:
 // the metastream is recorded at revision 0 under its hash and $$-prefixed original name, the cache mirrors

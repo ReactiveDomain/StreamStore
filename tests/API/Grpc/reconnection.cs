@@ -1,7 +1,7 @@
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // This test stops and restarts its server, then requires the client to detect the drop,
 // resubscribe, and redeliver all events within tight (10s) windows. Under the full parallel

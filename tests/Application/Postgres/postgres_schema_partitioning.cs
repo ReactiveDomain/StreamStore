@@ -1,10 +1,10 @@
 using System.Text;
 using KurrentDB.Client;
 using Npgsql;
-using PowerModels.Persistence.Grpc;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Integration tests for header-scoped Postgres schema partitioning. The partition is selected by the
 // `streamstore-partition` header (set by PostgresTestClient's interceptor); inside a schema names are stored

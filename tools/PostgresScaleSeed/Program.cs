@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
 if (args.Length < 2 || args[0] != "--connection") {
 	Console.Error.WriteLine("Usage: PostgresScaleSeed --connection <conn> [--rows N]");

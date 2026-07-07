@@ -2,7 +2,7 @@ using System.Text;
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Comment #2 from James's review: "fully map and validate custom link-to at creation."
 //

@@ -4,7 +4,7 @@ using Grpc.Core;
 using Microsoft.Data.Sqlite;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	public async Task TakeBackupAsync(FileInfo backupFile, CancellationToken cancellationToken) {

@@ -1,7 +1,7 @@
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class read_all_with_timeout : IClassFixture<read_all_with_timeout.Fixture> {

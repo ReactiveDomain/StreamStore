@@ -2,7 +2,7 @@ using System;
 using ReactiveDomain;
 using Xunit;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // Covers ESDBConnectionWrapper.AppendToStream translating the ESDB client's
 // WrongExpectedVersionException into ReactiveDomain's, so optimistic-concurrency callers (e.g.

@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class index_stream_subscription_resolve : ESDBClientFixture {

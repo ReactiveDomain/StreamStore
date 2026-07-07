@@ -1,7 +1,7 @@
 using System.Text;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class EventDataComparer {
 	public static bool Equal(EventData expected, EventRecord actual) {

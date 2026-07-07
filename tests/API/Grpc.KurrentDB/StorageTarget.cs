@@ -1,6 +1,6 @@
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public static class StorageTarget {
 	// External target: tests run against a real KurrentDB instance, not a StreamStore host,

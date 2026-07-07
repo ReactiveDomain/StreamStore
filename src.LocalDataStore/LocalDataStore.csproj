@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<!--
-	  Copy of PowerModels/src/ModelServer/LocalDataStore (frontend repo): the in-process, optionally
+	  Copy of ReactiveDomain/src/ModelServer/LocalDataStore (frontend repo): the in-process, optionally
 	  on-disk IStreamStoreConnection ("LocalDataStore"). Added here as a 4th backend so the ReactiveDomain
 	  IStreamStoreConnection conformance suite can run against it directly (no gRPC host). The repos
 	  intentionally do not cross-reference, so any fix here MUST be ported back to the frontend.
@@ -12,7 +12,7 @@
 
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
-		<RootNamespace>PowerModels.Persistence</RootNamespace>
+		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 	</PropertyGroup>

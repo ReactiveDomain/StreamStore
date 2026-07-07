@@ -2,7 +2,7 @@ using System.Text;
 using KurrentDB.Client;
 #pragma warning disable CS8981 // The type name only contains lower-cased ascii characters. Such names may become reserved for the language.
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public abstract class read_events_linked_to_deleted_stream {
 	private readonly Fixture _fixture;

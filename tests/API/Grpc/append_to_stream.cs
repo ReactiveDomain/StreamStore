@@ -1,7 +1,7 @@
 using KurrentDB.Client;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class append_to_stream : IClassFixture<append_to_stream.Fixture> {

@@ -2,7 +2,7 @@ using System.Text;
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Behaviours unlocked by modelling stream lifecycle as explicit state (soft_deleted column + $streams feed)
 // instead of the ESDB $tb=MaxValue sentinel: truncation and deletion no longer alias, soft delete preserves

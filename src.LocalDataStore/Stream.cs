@@ -1,7 +1,7 @@
 ﻿using System.Collections;
 using ReactiveDomain;
 
-namespace PowerModels.Persistence {
+namespace ReactiveDomain.StreamStore {
 
 	public class Stream : IStream {
 		private readonly SinglyLinkedList _inner;

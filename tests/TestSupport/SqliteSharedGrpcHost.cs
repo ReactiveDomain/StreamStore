@@ -1,6 +1,6 @@
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public sealed class SqliteSharedGrpcHost {
 	private static readonly SemaphoreSlim InitLock = new(1, 1);

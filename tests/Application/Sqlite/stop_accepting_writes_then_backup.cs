@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 1: the closed-connection branch of TakeBackupInternal. StopAcceptingWrites closes the single
 // writer connection; a backup taken afterwards must reopen a throwaway connection to the same file and

@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 2: point-in-time correctness. The backup must hold exactly the events committed before it ran —
 // every earlier event and none written afterwards. Backup and append are both write-loop messages, so

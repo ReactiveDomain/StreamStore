@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 5b: the backup isn't just a readable blob of rows — it must be a usable event store. This reopens
 // the backup file as a fresh Streams service and confirms it is healthy and accepts a new append (so the

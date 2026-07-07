@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public sealed class PostgresTestSession : IAsyncDisposable {
 	private readonly string _adminConnectionString;

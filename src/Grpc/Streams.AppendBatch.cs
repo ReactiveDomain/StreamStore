@@ -6,11 +6,11 @@ using System.Text;
 using Google.Protobuf;
 using Npgsql;
 using NpgsqlTypes;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 using Uuid = KurrentDB.Client.Uuid;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private sealed class AppendBatchPlan {

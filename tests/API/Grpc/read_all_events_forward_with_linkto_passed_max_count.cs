@@ -1,7 +1,7 @@
 using System.Text;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class read_all_events_forward_with_linkto_passed_max_count
 	: IClassFixture<read_all_events_forward_with_linkto_passed_max_count.Fixture> {

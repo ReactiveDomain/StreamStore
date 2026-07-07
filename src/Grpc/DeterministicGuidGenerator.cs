@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class DeterministicGuidGenerator(Guid @namespace, int version = 5) {
 	private readonly byte[] _namespace = @namespace.ToByteArray();

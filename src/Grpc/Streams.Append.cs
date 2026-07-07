@@ -1,11 +1,11 @@
 using System.Data.Common;
 using System.Text;
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 using Uuid = KurrentDB.Client.Uuid;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	public override async Task<AppendResp> Append(

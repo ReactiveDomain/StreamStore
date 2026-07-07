@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public static class TaskExtensions {
 	public static Task WithTimeout(this Task task, TimeSpan timeout)

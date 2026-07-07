@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // StopAcceptingWrites closes the single-writer connection; subsequent appends must fail rather than
 // silently reopening or corrupting state. BackupTests/stop_accepting_writes_then_backup covers backup

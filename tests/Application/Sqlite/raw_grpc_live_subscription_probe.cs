@@ -12,9 +12,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 /// <summary>
 /// Diagnostic probe (not a product test). Hosts the real <c>Streams</c> gRPC service on a real

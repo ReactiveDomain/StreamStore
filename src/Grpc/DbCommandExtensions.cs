@@ -1,6 +1,6 @@
 using System.Data.Common;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class DbCommandExtensions {
 	extension(DbCommand command) {

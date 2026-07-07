@@ -7,7 +7,7 @@ using ReactiveDomain.Util;
 using WrongExpectedVersionException = ReactiveDomain.WrongExpectedVersionException;
 #nullable disable
 // ReSharper disable MemberCanBePrivate.Global
-namespace PowerModels.Persistence {
+namespace ReactiveDomain.StreamStore {
 	public interface IStream : IReadOnlyList<RecordedEvent> {
 		public RecordedEvent Add(RecordedEvent re);
 	}
@@ -454,7 +454,7 @@ namespace PowerModels.Persistence {
 				if (expectedVersion == ExpectedVersion.StreamExists) {
 					throw new ArgumentOutOfRangeException(nameof(expectedVersion));
 				}
-				// FIX (port back to PowerModels LocalDataStore): a soft delete marks an *existing* stream as
+				// FIX (port back to ReactiveDomain LocalDataStore): a soft delete marks an *existing* stream as
 				// deleted; a stream that never existed has nothing to hide, so ESDB/KurrentDB reject it with
 				// WrongExpectedVersion for every expected version (Any included). The previous implementation
 				// silently no-op'd on a missing stream, diverging from the real store.

@@ -1,5 +1,5 @@
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	// The read-through stream-header cache now lives on each PartitionWriter (one per schema), so a cached

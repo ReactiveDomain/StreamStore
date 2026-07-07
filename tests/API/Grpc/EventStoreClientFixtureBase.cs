@@ -2,10 +2,10 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using KurrentDB.Client;
-using PowerModels.Persistence.Grpc;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public abstract class ESDBClientFixture : IAsyncLifetime {
 	public const string TestEventType = "-";

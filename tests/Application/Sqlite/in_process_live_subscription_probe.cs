@@ -3,9 +3,9 @@ using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 /// <summary>
 /// Diagnostic probe (not a product test). Drives the <c>Streams</c> gRPC service IN-PROCESS,

@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 3: integrity beyond a row count. A backup with the right number of rows but wrong/garbled payloads
 // would pass the existing take_backup test. This asserts the copied user events match what was written on

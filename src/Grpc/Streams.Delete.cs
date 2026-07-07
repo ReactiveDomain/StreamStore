@@ -1,9 +1,9 @@
 using System.Data.Common;
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	public override async Task<DeleteResp> Delete(DeleteReq request, ServerCallContext context) {

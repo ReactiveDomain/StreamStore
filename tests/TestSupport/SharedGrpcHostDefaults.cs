@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public static class SharedGrpcHostDefaults {
 	// Matches the product default (Grpc.Streams ctor) so the shared host accepts large single-transaction

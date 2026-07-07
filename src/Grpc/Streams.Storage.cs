@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 using Npgsql;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private NpgsqlDataSource? _postgresDataSource;

@@ -1,7 +1,7 @@
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class append_to_stream_with_timeout : IClassFixture<append_to_stream_with_timeout.Fixture> {

@@ -4,7 +4,7 @@ using System.Linq;
 using System.Reflection;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public static class Filters {
 	private const string StreamNamePrefix = nameof(StreamNamePrefix);

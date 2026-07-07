@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "PrivateServer")]
 public class append_to_stream_limits : IClassFixture<append_to_stream_limits.Fixture> {

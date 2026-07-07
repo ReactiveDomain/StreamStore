@@ -80,7 +80,7 @@ fast path is correct, but the read-time fallback `ResolveLink` assumes a prefix-
 resolve the wrong stream in a non-public partition. Masked today because accepted user links always
 populate `link_target_position` (fallback not taken). **No test uses a non-public partition for user
 links.** Fix options: normalize the stored payload at append (match system links), or normalize inside
-`ResolveLink`. Low real-world risk (PowerModels routes by stream name, not user `$>` links), but a trust
+`ResolveLink`. Low real-world risk (ReactiveDomain routes by stream name, not user `$>` links), but a trust
 gap. Track as follow-up.
 
 ### A4 [Low] Untested edge cases

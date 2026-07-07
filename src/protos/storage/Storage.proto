@@ -2,7 +2,7 @@
 
 package forcaster.persistence;
 
-option csharp_namespace = "PowerModels.Persistence";
+option csharp_namespace = "ReactiveDomain.StreamStore";
 
 import "google/protobuf/timestamp.proto";
 

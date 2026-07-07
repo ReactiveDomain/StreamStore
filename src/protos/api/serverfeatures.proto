@@ -1,7 +1,7 @@
 syntax = "proto3";
 package event_store.client.server_features;
-option java_package = "io.powermodels.database.proto.serverfeatures";
-option csharp_namespace = "PowerModels.Persistence.ServerFeatures";
+option java_package = "io.reactivedomain.streamstore.proto.serverfeatures";
+option csharp_namespace = "ReactiveDomain.StreamStore.ServerFeatures";
 
 import "shared.proto";
 

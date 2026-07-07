@@ -1,8 +1,8 @@
 using System.Text;
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Append-time enforcement of the metastream data contract: every event written to a $$<stream> must carry
 // a JSON OBJECT body (or empty, read as "{}"). The newest metastream event's data IS the stream's current

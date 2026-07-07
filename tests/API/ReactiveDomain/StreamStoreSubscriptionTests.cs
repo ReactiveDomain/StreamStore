@@ -9,7 +9,7 @@ using ReactiveDomain.Testing;
 using ReactiveDomain.Testing.EventStore;
 using Xunit;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // ReactiveDomain's subscription conformance suite, copied from ReactiveDomain.Testing/EventStore and
 // repointed at the wrapper over the web DB. Mock store stripped from _stores; see review notes.

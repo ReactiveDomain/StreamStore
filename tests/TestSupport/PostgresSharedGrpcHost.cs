@@ -1,6 +1,6 @@
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public sealed class PostgresSharedGrpcHost {
 	public const int MaxAppendSize = SharedGrpcHostDefaults.MaxAppendSize;

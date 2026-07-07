@@ -1,7 +1,7 @@
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Targeted, deterministic (no-timing) coverage of the append idempotency COLD path —
 // RetryAppendStrippingIdempotentEvents (src/Grpc/Streams.Append.cs). Each re-append targets the

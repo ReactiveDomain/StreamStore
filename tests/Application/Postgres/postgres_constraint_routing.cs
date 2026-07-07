@@ -1,7 +1,7 @@
 using KurrentDB.Client;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class postgres_constraint_routing {
 	[Fact]

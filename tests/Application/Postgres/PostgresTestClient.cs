@@ -3,9 +3,9 @@ using System.Net.Sockets;
 using KurrentDB.Client;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class PostgresTestClient {
 	// When partition is supplied the client stamps the `streamstore-partition` header on every call (as a real

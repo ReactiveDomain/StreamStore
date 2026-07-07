@@ -1,8 +1,8 @@
 using Grpc.Core;
 using KurrentDB.Client;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Invariants for the write-loop header-cache rollback (H1): an append that conflicts (or otherwise fails)
 // must leave the in-memory stream-header cache exactly as it was before the attempt — speculative entries it

@@ -116,7 +116,7 @@ WAL/transaction-mode reasoning captured in code and docs.
 
 Friction:
 
-- **Identity/packaging.** Everything still lives under namespace `PowerModels.Persistence` despite the repo
+- **Identity/packaging.** Everything still lives under namespace `ReactiveDomain.StreamStore` despite the repo
   being the standalone `StreamStore`. Confusing for a "standalone DB adapter."
 - **No runnable server.** `src` is library-only — the gRPC service is hosted **only** by the test fixture
   (`BuildServer`). There is no `Program.cs`/host, appsettings, TLS/auth config, or container entrypoint, so
@@ -142,7 +142,7 @@ Friction:
 4. ✅ **DONE — Restore the two commented-out conditional-append assertions.**
 5. ◐ **PARTIAL — Admin-surface tests**: backup done; `StopAcceptingWrites` and `HealthCheck` still TODO.
 6. ☐ **Replace bare `InvalidOperationException`s** in `Append` with proper `RpcExceptions`.
-7. ☐ **Decide identity**: rename namespace to `StreamStore.*` (or document why `PowerModels.Persistence` stays).
+7. ☐ **Decide identity**: rename namespace to `StreamStore.*` (or document why `ReactiveDomain.StreamStore` stays).
 8. ☐ **Add a host project** (`Program.cs` + Kestrel/TLS/auth/config) if the goal is a runnable standalone
    server, or state explicitly that it ships as an embeddable library.
 9. ☐ **Housekeeping**: remove the dead `SemaphoreFullException` catch, resolve the `JPB` TODO, and either fix

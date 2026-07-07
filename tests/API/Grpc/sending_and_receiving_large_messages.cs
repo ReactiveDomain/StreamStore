@@ -1,7 +1,7 @@
 using Grpc.Core;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // A ~16MB oversize upload races the server's gRPC receive-limit abort over HTTP/2. On the shared
 // main host this upload competes with ~50 parallel tests for one Kestrel host + one serialized

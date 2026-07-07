@@ -1,7 +1,7 @@
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Lifecycle-state coverage for the zero-events append path (AppendToStreamCore's empty fast path), which
 // serves both genuine zero-event client appends AND the idempotent-retry re-entry after every proposed

@@ -1,4 +1,4 @@
-// VERBATIM COPY of PowerModels/src/ModelServer/SpreadsheetAdapter/ESDBConnectionWrapper.cs
+// VERBATIM COPY of ReactiveDomain/src/ModelServer/SpreadsheetAdapter/ESDBConnectionWrapper.cs
 // (frontend repo) so the ReactiveDomain IStreamStoreConnection conformance suite can run against the
 // database web DB. This is the artifact under test for the "switch LocalDataStore to the web DB" work.
 // Any fix made here MUST be ported back to the frontend copy (the repos intentionally do not
@@ -13,7 +13,7 @@ using System.Diagnostics;
 using System.Reactive;
 using KurrentDB.Client;
 using Microsoft.Extensions.Logging;
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 using ReactiveDomain;
 using ReactiveDomain.Util;
 using CatchUpSubscriptionSettings = ReactiveDomain.CatchUpSubscriptionSettings;

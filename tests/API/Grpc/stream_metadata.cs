@@ -1,7 +1,7 @@
 using System.Text.Json;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class stream_metadata : IClassFixture<stream_metadata.Fixture> {
 	private readonly Fixture _fixture;

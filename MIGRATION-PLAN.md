@@ -1,15 +1,15 @@
-# Migration plan — database component as an in-repo library in PowerModels.Backend
+# Migration plan — database component as an in-repo library in ReactiveDomain.Backend
 
 _Date: 2026-06-16. This is the authoritative plan (it supersedes the earlier, master-based back-port notes)._
 
 ## Why
 
-`StreamStore` was extracted from `PowerModels.Backend/app/components/database` and has since gained the fixes
+`StreamStore` was extracted from `ReactiveDomain.Backend/app/components/database` and has since gained the fixes
 and features the original lacks: the subscription live-delivery fix, link resolution + `Streams.Metadata.cs`,
 and three correctness fixes (backup execution, `$et-`/`$ce-` index-link id generation, event-size error value)
-— all guarded by tests (see `EVALUATION.md`). This migration carries that work back into PowerModels.Backend.
+— all guarded by tests (see `EVALUATION.md`). This migration carries that work back into ReactiveDomain.Backend.
 
-Chosen shape (per decisions below): **copy the StreamStore source into PowerModels.Backend and consume it as an
+Chosen shape (per decisions below): **copy the StreamStore source into ReactiveDomain.Backend and consume it as an
 in-repo class library** (project reference), rather than a NuGet package or a cross-repo reference. The
 duplication between the two repos is accepted; there is no link to StreamStore or the Kurrent repos after
 cutover.
@@ -18,10 +18,10 @@ cutover.
 
 1. **`Streams` is made `public`** (done in StreamStore — `src/Grpc/Streams.cs`). Required because the hosts
    will reference the component as a separate assembly, not compile it as source.
-2. **Copy the StreamStore source into PowerModels.Backend and accept the duplication.** No cross-repo
+2. **Copy the StreamStore source into ReactiveDomain.Backend and accept the duplication.** No cross-repo
    reference; the two copies will drift independently from here on.
 3. **After cutover, the StreamStore, Kurrent (KurrentDB), and Kurrent client repos are NOT available to
-   PowerModels / PowerModels.Backend.** Therefore PowerModels may depend only on (a) code copied into its own
+   ReactiveDomain / ReactiveDomain.Backend.** Therefore ReactiveDomain may depend only on (a) code copied into its own
    tree and (b) restorable **NuGet packages** — never a `ProjectReference` or source path into those repos.
 4. This document is the plan.
 5. **Branch: use a new branch** (see "Branch" section).
@@ -53,7 +53,7 @@ which **shrinks the work** vs the earlier master-based read:
 - Three host/test projects each **also compile the protos** (`<Protobuf>` items in `router/app/app.csproj`,
   `worker/app/app.csproj`, `test/tests.csproj`), so the service + generated gRPC types are built 3×.
 - Hosts: `router/app/app.csproj`, `worker/app/app.csproj`. Tests: `test/tests.csproj` and
-  `worker/test/LocalDataStore.Tests/LocalDataStore.Tests.csproj`. Solution: `powermodels.backend.slnx`.
+  `worker/test/LocalDataStore.Tests/LocalDataStore.Tests.csproj`. Solution: `reactivedomain.backend.slnx`.
 - External deps already come from NuGet (`KurrentDB.Client` 1.2.0, `Microsoft.Data.Sqlite`, `Grpc.*`,
   `Google.Protobuf`, `SQLitePCLRaw`, etc.) — **no** source dependency on the Kurrent repos today. The Kurrent
   repos were only reference material; nothing builds against them. Constraint #3 is therefore satisfiable.
@@ -94,13 +94,13 @@ app/components/database/
   - `protos/`: identical already; copy to be safe (`api/*.proto`, `storage/Storage.proto`).
 - Confirm `Streams` is `public` in the copied `Streams.cs` (it is, from decision #1).
 - Reverse-diff gate: before overwriting, `diff -ru` the existing `src` against StreamStore and read every
-  PowerModels-only hunk. Expectation: none in `src` (all PowerModels-specific code is under `router/`/`worker/`).
+  ReactiveDomain-only hunk. Expectation: none in `src` (all ReactiveDomain-specific code is under `router/`/`worker/`).
   Fold in anything that turns up.
 
 ### Phase 2 — Create the library project
 - Add `app/components/database/src/Database.csproj`:
   - `<OutputType>Library</OutputType>` (overrides the inherited exe), `TargetFramework net10.0`,
-    `RootNamespace PowerModels.Persistence`, `Nullable enable`, `ImplicitUsings enable`,
+    `RootNamespace ReactiveDomain.StreamStore`, `Nullable enable`, `ImplicitUsings enable`,
     `EnablePreviewFeatures true` (the `extension` syntax in `SqliteCommandExtensions` needs it).
   - Move the **component** package refs here: `Google.Protobuf`, `Google.Api.CommonProtos`,
     `Grpc.AspNetCore.Server`, `Grpc.Tools`, `KurrentDB.Client`, `Microsoft.Data.Sqlite`,
@@ -111,7 +111,7 @@ app/components/database/
     the hosts).
   - Add `<InternalsVisibleTo Include="tests" />` (and `LocalDataStore.Tests` if it needs internals) as a
     safety net for any internal helper a test touches; the public `Streams` covers the main surface.
-  - **Decide TreatWarningsAsErrors for this project.** PowerModels uses `true` repo-wide; StreamStore's source
+  - **Decide TreatWarningsAsErrors for this project.** ReactiveDomain uses `true` repo-wide; StreamStore's source
     built under `false`. Either (a) set `<TreatWarningsAsErrors>false</TreatWarningsAsErrors>` *in
     Database.csproj only* to ring-fence the copied code, or (b) keep `true` and clean the warnings first.
     Recommend (a) initially to unblock, with a follow-up to clean and flip to `true`.
@@ -142,7 +142,7 @@ app/components/database/
 - Copy StreamStore's expanded `tests/*.cs` into `app/components/database/test/`, overwriting older equivalents
   and adding the new ones (read/subscribe/metadata/link suites + `take_backup.cs`, `index_link_event_ids.cs`,
   `append_to_stream_event_size_limit.cs`).
-- Port the fixture additions into the PowerModels test fixture: the `MaxEventSize` override threaded into the
+- Port the fixture additions into the ReactiveDomain test fixture: the `MaxEventSize` override threaded into the
   host builder, the `Streams` accessor (now a `public`-typed property since `Streams` is public), and the
   `RestartableServer.Services` accessor. Update the test host builder to pass `new SystemClock()` and
   `maxEventSize: MaxEventSize`.
@@ -150,16 +150,16 @@ app/components/database/
   test).
 
 ### Phase 6 — Solution + build + verify
-- Add `Database.csproj` to `powermodels.backend.slnx`.
-- `dotnet build powermodels.backend.slnx`. Then `dotnet test` the database test project and the worker tests.
+- Add `Database.csproj` to `reactivedomain.backend.slnx`.
+- `dotnet build reactivedomain.backend.slnx`. Then `dotnet test` the database test project and the worker tests.
   Target: the full ported suite green (StreamStore baseline: 211) plus the existing worker tests.
 - Smoke-test: boot the worker and router locally; confirm the gRPC service maps (`MapGrpcService<Streams>()`)
   and a basic append/read round-trips.
 
 ### Phase 7 — Constraint #3 audit (no forbidden repo deps)
-- Grep the whole component for any `ProjectReference`/path that escapes `PowerModels.Backend` or points at
+- Grep the whole component for any `ProjectReference`/path that escapes `ReactiveDomain.Backend` or points at
   StreamStore/Kurrent source: there must be none. All external types must resolve from NuGet.
-- Confirm `KurrentDB.Client` (and the rest) restore from PowerModels' configured feed(s) with the Kurrent
+- Confirm `KurrentDB.Client` (and the rest) restore from ReactiveDomain' configured feed(s) with the Kurrent
   repos absent. `dotnet restore --force` from a clean `obj/` to prove no source-repo leakage.
 
 ### Phase 8 — Land
@@ -197,7 +197,7 @@ Done: copied `src/Grpc` + `src/Logging` (16 MB ctor default preserved), added `s
 (Library, `FrameworkReference Microsoft.AspNetCore.App`, the proto item, the global `<Using>`s the Web SDK
 used to supply), dropped the `Compile` glob from `Directory.Build.props`, pointed router/worker/test at the
 library via `ProjectReference` (removed their `<Protobuf>` items), copied the full StreamStore test suite, and
-added `Database.csproj` to `powermodels.backend.slnx`. Hosts (router + worker) build clean; component restores
+added `Database.csproj` to `reactivedomain.backend.slnx`. Hosts (router + worker) build clean; component restores
 without the Kurrent repos; no `ProjectReference` escapes the repo.
 
 Two enabler changes surfaced during the build (beyond the plan):
@@ -230,11 +230,11 @@ unaffected. **Decide the prod-data path before deploy.**
   remove them (Phase 4). Symptom: CS0101/“type defined in multiple” at build.
 - **Append-size default regression** 16 MB → 4 MB (StreamStore default) → mitigated by editing the copied
   ctor default back to 16 MB (Phase 4); no host edits otherwise needed on et-phone-home.
-- **Warnings-as-errors mismatch** (PowerModels `true` vs copied code built under `false`) → ring-fence
+- **Warnings-as-errors mismatch** (ReactiveDomain `true` vs copied code built under `false`) → ring-fence
   Database.csproj to `false` initially, clean later (Phase 2).
 - **Internal access in tests** → `Streams` is public; add `InternalsVisibleTo` for any internal helper a test
   still touches (Phase 2).
-- **Hidden PowerModels-only logic in `src`** → reverse-diff gate (Phase 1).
+- **Hidden ReactiveDomain-only logic in `src`** → reverse-diff gate (Phase 1).
 - **`OutputType` inheritance** — the props-level `exe` must not apply to the library → override in
   Database.csproj and set host exe explicitly (Phases 2–3).
 - **NuGet feed availability** for `KurrentDB.Client` et al. once the Kurrent repos are gone → Phase 7 restore

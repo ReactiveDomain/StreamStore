@@ -4,7 +4,7 @@ using Google.Protobuf;
 using System.Data.Common;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private static bool IsMetastream(StreamName streamName) =>

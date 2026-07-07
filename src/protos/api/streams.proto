@@ -1,7 +1,7 @@
 syntax = "proto3";
 package event_store.client.streams;
 option java_package = "io.event_store.client.proto.streams";
-option csharp_namespace = "PowerModels.Persistence.Streams";
+option csharp_namespace = "ReactiveDomain.StreamStore.Streams";
 import "shared.proto";
 import "google/rpc/status.proto";
 import "google/protobuf/duration.proto";

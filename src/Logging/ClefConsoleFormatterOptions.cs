@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging.Console;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class ClefConsoleFormatterOptions : ConsoleFormatterOptions {
 	/// <summary>
