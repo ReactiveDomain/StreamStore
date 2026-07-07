@@ -20,7 +20,9 @@
 		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
 		<Compile Include="..\Grpc\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
 		<Compile Remove="..\Grpc\InProcessStreamsHarness.cs" />
+		<Compile Remove="..\Grpc\append_header_cache_rollback.cs" />
 		<Compile Remove="..\Grpc\idempotency_cold_path.cs" />
+		<Compile Remove="..\Grpc\in_process_link_and_marker_probes.cs" />
 		<Compile Remove="..\Grpc\soft_delete_metastream_diagnostics.cs" />
 		<Compile Remove="..\Grpc\subscription_drains_before_sleep.cs" />
 		<Compile Remove="..\Grpc\throughput_benchmark.cs" />
