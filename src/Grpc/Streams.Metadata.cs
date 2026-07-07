@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Google.Protobuf;
@@ -112,12 +111,8 @@ partial class Streams {
 		command.AddWithValue("@id", streamName.HashedName);
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
-		return result switch {
-			long l => (int)l,
-			int i => i,
-			short s => s,
-			_ => Constants.Streams.StateActive
-		};
+		// ToInt's null/DBNull fallback is 0 == StateActive: a missing row reads as an Active (empty) stream.
+		return ToInt(result);
 	}
 
 	// Single-query read state for the read paths: the hard-deleted flag, last version, and the visibility floor /
@@ -172,7 +167,7 @@ partial class Streams {
 		return (version, deleted, Math.Max(tb, minByCount), softDeleted);
 	}
 
-	private static int ToInt(object value) => value switch {
+	private static int ToInt(object? value) => value switch {
 		long l => (int)l,
 		int i => i,
 		short s => s,
@@ -221,6 +216,13 @@ partial class Streams {
 	// verbatim GetStreamMetadata read still deserializes, without inventing a $maxAge/$tb the user never set.
 	private static readonly byte[] EmptyMetadataJson = "{}"u8.ToArray();
 
+	// The stream's current metadata, or "{}" when none was ever written. Every lifecycle transition
+	// (soft delete / tombstone / un-delete) carries this forward as its marker's data.
+	private byte[] GetLatestMetadataJsonOrEmpty(DbCommand command, StreamName streamName) {
+		var existing = GetLatestMetadataJson(command, streamName);
+		return existing is { Length: > 0 } ? existing : EmptyMetadataJson;
+	}
+
 	// Records a stream's un-delete (recreate): writes a $streamUndeleted marker carrying the stream's preserved
 	// metadata as-is (so $maxCount/$acl and any real $tb survive — NO recreate truncate floor is forced, the
 	// pre-delete events are restored), mirrors that metadata onto the streams row, and flips state back to Active.
@@ -229,8 +231,7 @@ partial class Streams {
 	// points (append-to-stream recreate and direct-metadata recreate) so the transition is written identically.
 	private (long position, StreamHeaderCacheEntry header) WriteUndeleteTransition(
 		PartitionWriter writer, DbCommand command, StreamName metastream, StreamName streamToActivate, long position) {
-		var existingMeta = GetLatestMetadataJson(command, streamToActivate);
-		var restoredMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+		var restoredMeta = GetLatestMetadataJsonOrEmpty(command, streamToActivate);
 		var result = WriteMetastreamEvent(writer, command, metastream,
 			Constants.EventTypes.StreamUndeleted, Constants.Metadata.ContentTypes.ApplicationJson,
 			restoredMeta, position, mirrorMetadata: true, bypassStreamHeaderCache: true);

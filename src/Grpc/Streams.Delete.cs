@@ -75,17 +75,7 @@ partial class Streams {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
 
-			// Mirror soft Delete's expected-version decoding (Any / StreamExists / NoStream / exact). The previous
-			// `expectedVersion != -2 && expectedVersion != revision` decoded only Any, so Tombstone(StreamExists)
-			// on an existing stream computed `-4 != revision` and wrongly threw — KurrentDB lets it succeed.
-			var versionOk = expectedVersion switch {
-				-2 => true,            // Any
-				-4 => revision >= 0,   // StreamExists
-				-1 => revision < 0,    // NoStream
-				_ => expectedVersion == revision
-			};
-
-			if (!versionOk) {
+			if (!DeleteVersionSatisfied(expectedVersion, revision)) {
 				throw RpcExceptions.WrongExpectedVersion("tombstone", streamName.OriginalName, expectedVersion, revision);
 			}
 
@@ -123,8 +113,7 @@ partial class Streams {
 			// The metastream is made read-only by the original stream's HardDeleted state (see the metastream write
 			// guard in AppendStreamCore), not by tombstoning the metastream row itself.
 			var metastream = MetastreamOf(streamName);
-			var existingMeta = GetLatestMetadataJson(command, streamName);
-			var finalMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+			var finalMeta = GetLatestMetadataJsonOrEmpty(command, streamName);
 			(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
 				Constants.EventTypes.StreamHardDeleted, Constants.Metadata.ContentTypes.ApplicationJson, finalMeta,
 				position, mirrorMetadata: false, bypassStreamHeaderCache: true);
@@ -148,6 +137,17 @@ partial class Streams {
 			throw;
 		}
 	}
+
+	// Shared expected-version decode for Delete and Tombstone (Any / StreamExists / NoStream / exact). One
+	// definition on purpose: Tombstone previously hand-rolled a decode that treated -4 as a literal revision
+	// and wrongly rejected Tombstone(StreamExists). Append's VersionSatisfied (Streams.AppendBatch.cs) is
+	// deliberately NOT unified here — it is soft-delete-aware (recreate semantics) and differs by design.
+	private static bool DeleteVersionSatisfied(long expectedVersion, long revision) => expectedVersion switch {
+		-2 => true,            // Any
+		-4 => revision >= 0,   // StreamExists
+		-1 => revision < 0,    // NoStream
+		_ => expectedVersion == revision
+	};
 
 	private DeleteResp DeleteStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion) {
 		using var transaction = writer.BeginWriteTransaction();
@@ -186,14 +186,7 @@ partial class Streams {
 			};
 		}
 
-		var versionOk = expectedVersion switch {
-			-2 => true,
-			-4 => revision >= 0,
-			-1 => revision < 0,
-			_ => expectedVersion == revision
-		};
-
-		if (!versionOk) {
+		if (!DeleteVersionSatisfied(expectedVersion, revision)) {
 			throw RpcExceptions.WrongExpectedVersion("delete", streamName.OriginalName, expectedVersion, revision);
 		}
 
@@ -212,8 +205,7 @@ partial class Streams {
 		// $maxCount/$acl/custom — nothing is clobbered and no $tb=MaxValue sentinel is introduced), and flip the
 		// state column to SoftDeleted (which is what makes reads return NotFound). The metastream write advances
 		// the metastream revision and the log position.
-		var existingMeta = GetLatestMetadataJson(command, streamName);
-		var currentMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+		var currentMeta = GetLatestMetadataJsonOrEmpty(command, streamName);
 		(var position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
 			Constants.EventTypes.StreamSoftDeleted, Constants.Metadata.ContentTypes.ApplicationJson, currentMeta,
 			GetLastUsedGlobalPosition(writer, command), mirrorMetadata: true, bypassStreamHeaderCache: true);

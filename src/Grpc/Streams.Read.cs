@@ -285,7 +285,7 @@ partial class Streams {
 		$"""
 		 , m.link_target_position, ts.id_original,
 		   t.event_id, t.stream_version, t.position, t.type, t.content_type, t.created_utc, t.data, t.metadata,
-		   CASE WHEN t.position IS NOT NULL AND ts.state = 0 AND t.stream_version >= {VisibilityFloorExpr}
+		   CASE WHEN t.position IS NOT NULL AND ts.state = {Constants.Streams.StateActive} AND t.stream_version >= {VisibilityFloorExpr}
 		        THEN 1 ELSE 0 END
 		 """;
 
