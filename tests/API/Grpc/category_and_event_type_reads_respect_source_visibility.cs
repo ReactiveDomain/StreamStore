@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Exercises the materialized-visibility self-join that resolves $ce-/$et- links in a single query. These links
 // are written synchronously by StreamStore and carry a link_target_position pointer; resolution joins the target

@@ -1,7 +1,7 @@
 using Npgsql;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class postgres_ddl_smoke {
 	[Fact]

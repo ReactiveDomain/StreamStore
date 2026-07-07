@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using Grpc.Core;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 public static class RpcExceptions {
 	public static Exception Timeout(string message) => new RpcException(new Status(StatusCode.Aborted, $"Operation timed out: {message}"));
@@ -221,6 +221,38 @@ public static class RpcExceptions {
 
 	public static RpcException InvalidPositionException() =>
 		new(new Status(StatusCode.InvalidArgument, $"Trying to read from an invalid position."));
+
+	// A user-authored $> link payload that is not in the '<revision>@<stream>' form.
+	public static RpcException MalformedLinkPayload(string payload) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Malformed $> link payload '{payload}'. Expected '<revision>@<stream>'."));
+
+	// A user-authored $> link whose target is not a live, readable event at append time: it does not exist, its
+	// stream is soft-/hard-deleted, or it is already trimmed away by $tb/$maxCount. StreamStore validates and
+	// rejects such links at creation (a deliberate divergence from KurrentDB, which writes links permissively).
+	public static RpcException DanglingLink(string payload) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Dangling $> link: target event '{payload}' does not exist."));
+
+	// A client tried to Delete/Tombstone a metadata stream ($$<stream>) directly. Metadata streams are managed
+	// through their owning stream's lifecycle (soft/hard delete of the stream), not deleted on their own.
+	public static RpcException CannotDeleteMetastream(string streamName) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Cannot delete metadata stream '{streamName}' directly; delete its owning stream instead."));
+
+	// A client tried to Delete/Tombstone a $-prefixed system stream ($ce-/$et-/$streams/...). System streams are
+	// server-managed indexes exempt from lifecycle state (see GetStreamReadState); allowing deletion would leave
+	// reads, link resolution and the index writers disagreeing about their visibility.
+	public static RpcException CannotDeleteSystemStream(string streamName) =>
+		new(new Status(StatusCode.FailedPrecondition,
+			$"Cannot delete system stream '{streamName}'."));
+
+	// A write to a $$<stream> metastream whose event data is not a JSON object. The newest metastream event's
+	// data IS the stream's current metadata, so any other payload would poison metadata parsing and the
+	// lifecycle transitions that carry it forward.
+	public static RpcException InvalidMetastreamData(string streamName) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Metadata stream '{streamName}' only accepts events whose data is a JSON object (or empty)."));
 
 	public static RpcException UnknownPartitionPrefix(string prefix, string streamName) =>
 		new(new Status(StatusCode.FailedPrecondition,

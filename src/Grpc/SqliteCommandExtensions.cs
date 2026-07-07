@@ -1,6 +1,6 @@
 using Microsoft.Data.Sqlite;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class SqliteCommandExtensions {
 	extension(SqliteCommand command) {

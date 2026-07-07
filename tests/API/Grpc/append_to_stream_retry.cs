@@ -2,7 +2,7 @@ using Grpc.Core;
 using KurrentDB.Client;
 using Polly;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 [Trait("Category", "PrivateServer")]

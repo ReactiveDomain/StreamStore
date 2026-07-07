@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 [Trait("Category", "Network")]
 public class deleting_stream : IClassFixture<deleting_stream.Fixture> {

@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 /// <summary>
 /// Bootstraps $all metastream ACL metadata once per process (ESDB parity). First caller writes;

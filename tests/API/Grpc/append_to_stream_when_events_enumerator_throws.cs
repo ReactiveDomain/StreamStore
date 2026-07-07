@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class append_to_stream_when_events_enumerator_throws
 	: IClassFixture<append_to_stream_when_events_enumerator_throws.Fixture> {

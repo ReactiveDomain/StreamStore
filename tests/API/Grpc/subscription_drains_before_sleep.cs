@@ -1,6 +1,6 @@
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Many live subscriptions on one stream, a slow consumer (bounded response buffer), and one append
 // per write-loop completion. Wakes coalesce while a subscription is mid-delivery; the drain-before-sleep

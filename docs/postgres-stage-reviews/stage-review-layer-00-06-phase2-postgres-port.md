@@ -9,7 +9,7 @@
 | **Review date** | 2026-06-19 |
 | **Decision** | **Pending** |
 | **Plan reference** | [postgres-implementation-plan.md](../postgres-implementation-plan.md) |
-| **Scope** | Single-schema Postgres only; no multi-schema / PowerModels partitions |
+| **Scope** | Single-schema Postgres only; no multi-schema / ReactiveDomain partitions |
 
 ## Summary
 

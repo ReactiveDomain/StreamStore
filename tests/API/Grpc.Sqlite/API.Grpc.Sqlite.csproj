@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<RootNamespace>PowerModels.Persistence</RootNamespace>
+		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
 		<VSTestTestCaseFilter>Category!=LongRunning&amp;Category!=PrivateServer&amp;Category!=DedicatedDatabase&amp;Category!=Benchmark</VSTestTestCaseFilter>
 	</PropertyGroup>
 	<ItemGroup>

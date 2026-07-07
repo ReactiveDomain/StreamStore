@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Threading.Channels;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	// One independent writer per schema (partition). Owns a write connection pinned to its schema for life, a serial

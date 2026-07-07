@@ -1,9 +1,10 @@
+using System.Text;
 using KurrentDB.Client;
 using Npgsql;
-using PowerModels.Persistence.Grpc;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Integration tests for header-scoped Postgres schema partitioning. The partition is selected by the
 // `streamstore-partition` header (set by PostgresTestClient's interceptor); inside a schema names are stored
@@ -148,6 +149,33 @@ public class postgres_schema_partitioning {
 
 		Assert.True(await RowCountAsync(session.ConnectionString, "tenanta") > 0);
 		Assert.True(await RowCountAsync(session.ConnectionString, "tenantb") > 0);
+	}
+
+	[Fact]
+	public async Task user_link_resolves_within_a_partition() {
+		await using var session = await PostgresTestSession.CreateAsync();
+		var client = await PostgresTestClient.CreateAsync(session.Streams, "tenanta");
+
+		var source = Aggregate("tenanta.order");
+		var sourceEvent = Event("OrderPlaced");
+		await client.AppendToStreamAsync(source, StreamState.Any, [sourceEvent]);
+
+		// The link payload carries the client's PREFIXED target name. The server must normalize it to the in-schema
+		// name to resolve it at append time, then reconstruct the prefixed name when the resolved event is read back.
+		var linkStream = Aggregate("tenanta.links");
+		await client.AppendToStreamAsync(linkStream, StreamState.Any, [
+			new EventData(Uuid.NewUuid(), SystemEventTypes.LinkTo, Encoding.UTF8.GetBytes($"0@{source}"),
+				Array.Empty<byte>(), "application/octet-stream")
+		]);
+
+		var resolved = await client
+			.ReadStreamAsync(Direction.Forwards, linkStream, StreamPosition.Start, 10, resolveLinkTos: true)
+			.ToArrayAsync();
+
+		var single = Assert.Single(resolved);
+		Assert.True(single.IsResolved);
+		Assert.Equal(sourceEvent.EventId, single.Event.EventId);
+		Assert.Equal(source, single.Event.EventStreamId);
 	}
 
 	[Fact]

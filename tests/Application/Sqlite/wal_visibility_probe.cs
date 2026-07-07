@@ -1,6 +1,6 @@
 using Microsoft.Data.Sqlite;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 /// <summary>
 /// Diagnostic probe (not a product test). Replicates the connection setup used by

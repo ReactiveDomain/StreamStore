@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Empty-store $all subscription edge cases — require an isolated database so parallel shared-host
 // tests cannot deliver foreign user events while the subscription is parked.

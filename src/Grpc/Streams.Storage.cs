@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 using Npgsql;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private NpgsqlDataSource? _postgresDataSource;
@@ -54,7 +54,7 @@ partial class Streams {
 			    id_internal             integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
 			    version                 integer     NOT NULL DEFAULT -1 CHECK (version >= -1),
 			    position                integer     NOT NULL DEFAULT -1,
-			    deleted                 integer     NOT NULL DEFAULT 0,
+			    state                   integer     NOT NULL DEFAULT 0,
 			    max_age                 integer     NULL,
 			    max_count               integer     NULL,
 			    truncate_before         integer     NULL
@@ -102,7 +102,7 @@ partial class Streams {
 			    id_internal     bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 			    version         bigint      NOT NULL DEFAULT -1 CHECK (version >= -1),
 			    position        bigint      NOT NULL DEFAULT -1,
-			    deleted         smallint    NOT NULL DEFAULT 0,
+			    state           smallint    NOT NULL DEFAULT 0,
 			    max_age         bigint      NULL,
 			    max_count       bigint      NULL,
 			    truncate_before bigint      NULL,

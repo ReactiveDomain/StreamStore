@@ -7,10 +7,10 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using PowerModels.Persistence.Streams;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Streams;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Drives the Streams gRPC service IN-PROCESS (no Kestrel / HTTP2 / ESDB client), so tests can
 // build appends with exact event ids and expected versions and read the results back deterministically
@@ -95,6 +95,26 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 		}
 
 		await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
+	}
+
+	public async Task TombstoneAsync(string stream, long expectedRevision) {
+		var options = new TombstoneReq.Types.Options {
+			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
+		};
+		switch (expectedRevision) {
+			case -2:
+				options.Any = new Empty();
+				break;
+			case -1:
+				options.NoStream = new Empty();
+				break;
+			default:
+				options.Revision = (ulong)expectedRevision;
+				break;
+		}
+
+		await Streams.Tombstone(new TombstoneReq { Options = options },
+			new FakeServerCallContext(CancellationToken.None));
 	}
 
 	public long QueryStreamVersion(string stream) {
@@ -193,6 +213,142 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 		}
 
 		return events;
+	}
+
+	// Appends a single user-authored $> link event (payload "{revision}@{targetStream}") so tests can drive the
+	// custom-link resolution/validation path in-process and then inspect the materialized link_target_position.
+	public async Task<AppendResp> AppendLinkAsync(string stream, long expectedVersion, string linkPayload) {
+		var requests = new List<AppendReq> {
+			new() { Options = BuildOptions(stream, expectedVersion) },
+			new AppendReq {
+				ProposedMessage = new AppendReq.Types.ProposedMessage {
+					Id = NextSyntheticId(),
+					Data = ByteString.CopyFromUtf8(linkPayload),
+					CustomMetadata = ByteString.Empty,
+					Metadata = {
+						{ Constants.Metadata.Type, Constants.EventTypes.LinkTo },
+						{ Constants.Metadata.ContentType, Constants.Metadata.ContentTypes.ApplicationOctetStream }
+					}
+				}
+			}
+		};
+
+		return await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
+	// Appends a single raw event with an exact type/content-type/payload, so tests can drive validation paths
+	// (e.g. the metastream JSON-object requirement) with arbitrary bodies the label-based AppendAsync can't send.
+	public async Task<AppendResp> AppendRawAsync(string stream, long expectedVersion, string eventType,
+		string contentType, byte[] data) {
+		var requests = new List<AppendReq> {
+			new() { Options = BuildOptions(stream, expectedVersion) },
+			new AppendReq {
+				ProposedMessage = new AppendReq.Types.ProposedMessage {
+					Id = NextSyntheticId(),
+					Data = ByteString.CopyFrom(data),
+					CustomMetadata = ByteString.Empty,
+					Metadata = {
+						{ Constants.Metadata.Type, eventType },
+						{ Constants.Metadata.ContentType, contentType }
+					}
+				}
+			}
+		};
+
+		return await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
+	// Writes a $metadata event to the stream's metastream ($$<stream>) setting only $tb, so tests can create an
+	// Active-but-fully-trimmed stream (every event hidden by the visibility floor) and exercise the empty-success
+	// read markers. Goes through the real Append path, so the floor is mirrored onto the streams row as in production.
+	public async Task SetTruncateBeforeAsync(string stream, long truncateBefore) {
+		var json = $"{{\"{Constants.MetadataKeys.TruncateBefore}\":{truncateBefore}}}";
+		var requests = new List<AppendReq> {
+			new() { Options = BuildOptions("$$" + stream, -2 /* Any */) },
+			new AppendReq {
+				ProposedMessage = new AppendReq.Types.ProposedMessage {
+					Id = NextSyntheticId(),
+					Data = ByteString.CopyFromUtf8(json),
+					CustomMetadata = ByteString.Empty,
+					Metadata = {
+						{ Constants.Metadata.Type, Constants.EventTypes.StreamMetadata },
+						{ Constants.Metadata.ContentType, Constants.Metadata.ContentTypes.ApplicationJson }
+					}
+				}
+			}
+		};
+
+		await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
+	// Drives a raw single-stream read and returns EVERY ReadResp (events AND the FirstStreamPosition /
+	// LastStreamPosition / StreamNotFound markers), with Compatibility = 1 so the empty-success markers are emitted.
+	// forwards reads from Start; backwards reads from End.
+	public async Task<IReadOnlyList<ReadResp>> ReadRawAsync(string stream, bool forwards) {
+		var writer = new RecordingServerStreamWriter<ReadResp>();
+		var streamOptions = new ReadReq.Types.Options.Types.StreamOptions {
+			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
+		};
+		if (forwards) {
+			streamOptions.Start = new Empty();
+		} else {
+			streamOptions.End = new Empty();
+		}
+
+		var request = new ReadReq {
+			Options = new ReadReq.Types.Options {
+				Stream = streamOptions,
+				Count = long.MaxValue,
+				ReadDirection = forwards
+					? ReadReq.Types.Options.Types.ReadDirection.Forwards
+					: ReadReq.Types.Options.Types.ReadDirection.Backwards,
+				NoFilter = new Empty(),
+				UuidOption = new ReadReq.Types.Options.Types.UUIDOption { Structured = new Empty() },
+				ControlOption = new ReadReq.Types.Options.Types.ControlOption { Compatibility = 1 }
+			}
+		};
+
+		await Streams.Read(request, writer, new FakeServerCallContext(CancellationToken.None));
+
+		var responses = new List<ReadResp>();
+		while (writer.Items.Reader.TryRead(out var resp)) {
+			responses.Add(resp);
+		}
+
+		return responses;
+	}
+
+	// The materialized link_target_position of the (single) user $> link event in the given stream, or null if the
+	// column was never populated — i.e. the read-time fallback would be needed. Proves the fast-path is taken.
+	public long? QueryUserLinkTargetPosition(string stream) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText =
+			"""
+			SELECT m.link_target_position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.type = @type
+			LIMIT 1;
+			""";
+		AddParameter(command, "@id", ComputeStreamNameHash(stream));
+		AddParameter(command, "@type", Constants.EventTypes.LinkTo);
+		return command.ExecuteScalar() switch {
+			long l => l,
+			int i => i,
+			_ => null
+		};
+	}
+
+	private long _syntheticId = 1_000_000;
+
+	// A unique structured event id for synthetic (non-label) appends, kept well clear of the small integer labels
+	// the idempotency tests use so the two never collide.
+	private UUID NextSyntheticId() {
+		var id = ++_syntheticId;
+		return new UUID { Structured = new UUID.Types.Structured { MostSignificantBits = id, LeastSignificantBits = id } };
 	}
 
 	// Starts a live stream subscription (From End) in-process. responseBuffer=1 applies backpressure so

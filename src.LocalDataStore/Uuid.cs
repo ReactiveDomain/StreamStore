@@ -1,6 +1,6 @@
 ﻿using System.Buffers.Binary;
 
-namespace PowerModels.Persistence {
+namespace ReactiveDomain.StreamStore {
 
 	public partial class Uuid {
 		public static implicit operator Uuid(Guid id) => From(id);

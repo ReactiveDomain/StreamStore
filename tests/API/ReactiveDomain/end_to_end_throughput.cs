@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 using ReactiveDomain;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Testing;
@@ -7,7 +7,7 @@ using Xunit;
 using Xunit.Abstractions;
 using EventDataRD = ReactiveDomain.EventData;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // End-to-end mixed-workload throughput: the full path a client sees — ESDB gRPC client -> Kestrel ->
 // Grpc.Streams -> storage -> back. 4 concurrent writers (batches of 65) and 8 concurrent readers run at the

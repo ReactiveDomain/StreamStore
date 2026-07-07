@@ -84,8 +84,6 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    continue-on-error: true
-
     steps:
 
       - uses: actions/checkout@v4
@@ -268,8 +266,6 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    continue-on-error: true
-
     services:
 
       postgres:
@@ -345,6 +341,9 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # Informational only (non-blocking): StreamStore deliberately diverges from KurrentDB — un-delete restores
+    # events instead of hiding them, custom $> links are validated/rejected at creation, and $streams records every
+    # lifecycle transition. Parity failures here are expected; scan the step output for UNEXPECTED regressions.
     continue-on-error: true
 
     services:
@@ -394,6 +393,8 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # Informational only (non-blocking): see kurrentdb-grpc-main — StreamStore deliberately diverges from
+    # KurrentDB, so parity failures here are expected and must not block a merge.
     continue-on-error: true
 
     services:

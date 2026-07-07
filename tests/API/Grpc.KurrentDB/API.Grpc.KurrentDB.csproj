@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<RootNamespace>PowerModels.Persistence</RootNamespace>
+		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
 		<VSTestTestCaseFilter>Category!=LongRunning&amp;Category!=PrivateServer&amp;Category!=DedicatedDatabase&amp;Category!=Benchmark&amp;Category!=InProcess&amp;Category!=Idempotency</VSTestTestCaseFilter>
 	</PropertyGroup>
 	<ItemGroup>
@@ -20,7 +20,11 @@
 		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
 		<Compile Include="..\Grpc\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
 		<Compile Remove="..\Grpc\InProcessStreamsHarness.cs" />
+		<Compile Remove="..\Grpc\append_header_cache_rollback.cs" />
 		<Compile Remove="..\Grpc\idempotency_cold_path.cs" />
+		<Compile Remove="..\Grpc\idempotent_append_lifecycle.cs" />
+		<Compile Remove="..\Grpc\in_process_link_and_marker_probes.cs" />
+		<Compile Remove="..\Grpc\metastream_data_validation.cs" />
 		<Compile Remove="..\Grpc\soft_delete_metastream_diagnostics.cs" />
 		<Compile Remove="..\Grpc\subscription_drains_before_sleep.cs" />
 		<Compile Remove="..\Grpc\throughput_benchmark.cs" />

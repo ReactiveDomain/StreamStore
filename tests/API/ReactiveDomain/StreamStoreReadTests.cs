@@ -6,7 +6,7 @@ using ReactiveDomain.Messaging;
 using ReactiveDomain.Testing;
 using Xunit;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // ReactiveDomain's canonical IStreamStoreConnection read-conformance suite, copied from
 // ReactiveDomain.Testing/EventStore and repointed at the wrapper over the web DB. The mock store was

@@ -1,6 +1,6 @@
 using Testcontainers.PostgreSql;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public sealed class PostgresBootstrapFixture {
 	private readonly PostgreSqlContainer? _container;

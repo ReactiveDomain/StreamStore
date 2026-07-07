@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 using Xunit.Abstractions;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Storage-layer throughput for the configured backend (StorageTarget), driven in-process through
 // Grpc.Streams so there is no gRPC/Kestrel/network overhead — that cost is identical for both backends,

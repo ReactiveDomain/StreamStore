@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class subscribe_to_all_live : IAsyncLifetime {
 	private readonly Fixture _fixture;

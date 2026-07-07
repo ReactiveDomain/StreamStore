@@ -5,7 +5,7 @@
 Catch-up subscriptions work; **live** subscriptions don't. Events appended *after* a
 subscription is established are never pushed to the client, so subscription tests that
 rely on live delivery time out after 10s. This reproduces on the original
-`PowerModels.Backend` **master** branch too — it is a pre-existing bug, not an artifact of
+`ReactiveDomain.Backend` **master** branch too — it is a pre-existing bug, not an artifact of
 extracting `StreamStore`.
 
 Root cause is **SQLite WAL read-snapshot visibility**: a subscription opens **one** read

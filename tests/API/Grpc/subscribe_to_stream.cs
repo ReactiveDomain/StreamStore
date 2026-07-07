@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class subscribe_to_stream : IClassFixture<subscribe_to_stream.Fixture> {
 	private readonly Fixture _fixture;

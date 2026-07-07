@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 using ReactiveDomain;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
@@ -10,7 +10,7 @@ using ReactiveDomain.Testing;
 using SpreadsheetAdapter;
 using Xunit;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // Postgres-only end-to-end coverage of header-scoped partitioning through the *real* ReactiveDomain stack: a
 // partition-bound ESDBConnectionWrapper + PrefixedCamelCaseStreamNameBuilder (prefix == partition) against the

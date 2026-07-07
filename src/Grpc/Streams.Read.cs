@@ -8,13 +8,13 @@ using System.Text;
 using Google.Protobuf;
 using Grpc.Core;
 using KurrentDB.Client;
-using PowerModels.Persistence.Streams;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.AllOptions;
-using static PowerModels.Persistence.Streams.ReadReq.Types.Options.Types.StreamOptions;
+using ReactiveDomain.StreamStore.Streams;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types.AllOptions;
+using static ReactiveDomain.StreamStore.Streams.ReadReq.Types.Options.Types.StreamOptions;
 using RecordedEvent = (
-	PowerModels.Persistence.StreamIdentifier streamName,
+	ReactiveDomain.StreamStore.StreamIdentifier streamName,
 	KurrentDB.Client.Uuid eventId,
 	ulong eventNumber,
 	ulong position,
@@ -26,7 +26,7 @@ using RecordedEvent = (
 using Uuid = KurrentDB.Client.Uuid;
 
 // ReSharper disable once CheckNamespace
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	private static readonly ReadResp CaughtUpResponse = new() {
@@ -209,18 +209,29 @@ partial class Streams {
 			(byte[])reader.GetValue(o + 6),
 			(byte[])reader.GetValue(o + 7));
 
+	// Parses a link payload "{revision}@{target}" into its revision and the target's in-schema StreamName (the name
+	// is normalized for the partition, matching how it is stored). Returns false for a malformed payload — no '@', or
+	// a non-numeric / negative revision. Shared by the read-time fallback (ResolveLink) and the append-time validation
+	// (ResolveUserLinkTargetPosition) so the two never disagree on the link grammar or normalization.
+	private static bool TryParseLinkPayload(string payload, string partition, out long revision, out StreamName target) {
+		target = default;
+		var at = payload.IndexOf('@');
+		if (at <= 0 || !long.TryParse(payload.AsSpan(0, at), out revision) || revision < 0) {
+			revision = -1;
+			return false;
+		}
+
+		target = StreamName.Create(ByteString.CopyFromUtf8(NormalizeForStorage(payload[(at + 1)..], partition)));
+		return true;
+	}
+
 	private RecordedEvent? ResolveLink(DbCommand command, byte[] linkData, string partition) {
-		var text = Encoding.UTF8.GetString(linkData);
-		var at = text.IndexOf('@');
-		if (at <= 0 || !long.TryParse(text.AsSpan(0, at), out var eventNumber)) {
+		if (!TryParseLinkPayload(Encoding.UTF8.GetString(linkData), partition, out var eventNumber, out var targetName)) {
 			return null;
 		}
 
-		// The link payload stores the in-schema (prefix-stripped) name; look it up as-is, re-add the prefix for
-		// the client-facing StreamIdentifier.
-		var targetOriginalName = text[(at + 1)..];
-		var targetName = StreamName.Create(ByteString.CopyFromUtf8(targetOriginalName));
-		var clientName = DenormalizeForClient(targetOriginalName, partition);
+		// Re-add the prefix for the client-facing StreamIdentifier (no-op in the public partition).
+		var clientName = DenormalizeForClient(targetName.OriginalName, partition);
 
 		// One streams-row read for the target's deleted/version/visibility, mirroring the direct-read path
 		// (C1) — replaces the former IsStreamDeleted + GetStreamVersion + GetReadVisibility per-link trio.
@@ -259,10 +270,14 @@ partial class Streams {
 	// construction — the columns read here are materialized from that same metadata by MirrorMetadataToStreamRow,
 	// which also applies the matching $-prefixed-stream exemption — and verified by the projection vs direct-read
 	// visibility tests. Any change to one must change the other.
-	private string VisibilityFloorExpr =>
+	private string VisibilityFloorExpr => VisibilityFloorExprFor("ts");
+
+	// Alias-parameterized so the append-time link lookup (ResolveUserLinkTargetPosition, alias "s") applies the
+	// exact same floor as read-time resolution — one source of truth for the SQL floor.
+	private string VisibilityFloorExprFor(string alias) =>
 		_backend == StorageBackend.Postgres
-			? "GREATEST(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)"
-			: "MAX(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)";
+			? $"GREATEST(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)"
+			: $"MAX(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)";
 
 	// Appended to a read query (after m.metadata) when resolveLinks is set: the link's target pointer, the target
 	// stream's client name, the target event columns, and a flag for whether the target is currently visible.
@@ -270,7 +285,7 @@ partial class Streams {
 		$"""
 		 , m.link_target_position, ts.id_original,
 		   t.event_id, t.stream_version, t.position, t.type, t.content_type, t.created_utc, t.data, t.metadata,
-		   CASE WHEN t.position IS NOT NULL AND ts.deleted = 0 AND t.stream_version >= {VisibilityFloorExpr}
+		   CASE WHEN t.position IS NOT NULL AND ts.state = {Constants.Streams.StateActive} AND t.stream_version >= {VisibilityFloorExpr}
 		        THEN 1 ELSE 0 END
 		 """;
 
@@ -376,6 +391,13 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
+		// Soft-deleted streams read as NotFound regardless of whether their (still physically present) events
+		// would otherwise be visible — soft-delete is the soft_deleted flag now, not a $tb=MaxValue floor.
+		if (softDeleted) {
+			yield return new ReadResp { StreamNotFound = new() { StreamIdentifier = streamIdentifier } };
+			yield break;
+		}
+
 		var requestedStart = start == -1 ? long.MaxValue : start;
 		var effectiveStart = Math.Max(requestedStart, minVisible);
 
@@ -402,6 +424,18 @@ partial class Streams {
 				yield return new ReadResp {
 					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
 				};
+				yield break;
+			}
+
+			// Stream exists (Active) but every event is hidden by the visibility floor (e.g. $tb past the end).
+			// KurrentDB parity: an empty success — NextEventNumber = lastVersion + 1 and LastStreamPosition =
+			// lastVersion — never StreamNotFound (truncation can no longer masquerade as deletion).
+			if (compatibility >= 1) {
+				if (requestedStart != lastVersion + 1) {
+					yield return new ReadResp { FirstStreamPosition = (ulong)(lastVersion + 1) };
+				}
+
+				yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 			}
 
 			yield break;
@@ -447,6 +481,11 @@ partial class Streams {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
+		if (softDeleted) {
+			yield return new ReadResp { StreamNotFound = new() { StreamIdentifier = streamIdentifier } };
+			yield break;
+		}
+
 		var (optionalWhereClause, extraParameters) = Filter(filter);
 		command.CommandText =
 			$"""
@@ -471,6 +510,13 @@ partial class Streams {
 				yield return new ReadResp {
 					StreamNotFound = new() { StreamIdentifier = streamIdentifier }
 				};
+				yield break;
+			}
+
+			// Active stream, all events hidden by the floor: KurrentDB backward returns an empty success with
+			// NextEventNumber = -1, so emit LastStreamPosition only (no FirstStreamPosition).
+			if (compatibility >= 1) {
+				yield return new ReadResp { LastStreamPosition = (ulong)lastVersion };
 			}
 
 			yield break;

@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Regression guard for the $by_category ($ce-) index keying. The two backends extract the category
 // differently (verified against a live instance): StreamStore keys by the text before the LAST '-'

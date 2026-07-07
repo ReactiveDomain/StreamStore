@@ -1,9 +1,9 @@
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public static class StorageTarget {
-	// Local target: the suite runs against an in-process LocalDataStore (PowerModels.Persistence.DataStore),
+	// Local target: the suite runs against an in-process LocalDataStore (ReactiveDomain.StreamStore.DataStore),
 	// not a StreamStore host, so Backend/UseExternalKurrentDb are never consulted (the fixture checks
 	// UseLocalDataStore first). The Backend value below is an arbitrary placeholder.
 	public static StorageBackend Backend => StorageBackend.Sqlite;

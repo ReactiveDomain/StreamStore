@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Grpc;
+using ReactiveDomain.StreamStore.Grpc;
 
 // Minimal runnable StreamStore gRPC host: Kestrel + plaintext HTTP/2 (h2c) + Grpc.Streams over the
 // configured backend. Built so the storage engine can be benchmarked over a real network hop (in a

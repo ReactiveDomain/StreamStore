@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Console;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 /// <summary>
 /// Extension methods to register the CLEF formatter.

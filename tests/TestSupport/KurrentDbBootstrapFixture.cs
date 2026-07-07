@@ -2,7 +2,7 @@ using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public sealed class KurrentDbBootstrapFixture {
 	public const string ConnectionStringEnvironmentVariable = "STREAMSTORE_KURRENTDB_CONNECTION";

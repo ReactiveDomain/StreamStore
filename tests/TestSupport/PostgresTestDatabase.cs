@@ -1,6 +1,6 @@
 using Npgsql;
 
-namespace PowerModels.Persistence.Testing;
+namespace ReactiveDomain.StreamStore.Testing;
 
 public static class PostgresTestDatabase {
 	public const string AdminConnectionEnvironmentVariable = "STREAMSTORE_PG_CONNECTION";

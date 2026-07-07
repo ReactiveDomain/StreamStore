@@ -4,8 +4,8 @@ A wire-compatible ESDB event store: the gRPC `Streams` service over an embeddabl
 storage engine, with **two interchangeable backends — SQLite and PostgreSQL** — selected at deploy time.
 Clients talk to it with the standard [`KurrentDB.Client`](https://www.nuget.org/packages/KurrentDB.Client).
 
-> Namespace note: the code still lives under `PowerModels.Persistence` (it was extracted from
-> PowerModels.Backend). See [`EVALUATION.md`](EVALUATION.md) and [`MIGRATION-PLAN.md`](MIGRATION-PLAN.md).
+> Namespace note: the code still lives under `ReactiveDomain.StreamStore` (it was extracted from
+> ReactiveDomain.Backend). See [`EVALUATION.md`](EVALUATION.md) and [`MIGRATION-PLAN.md`](MIGRATION-PLAN.md).
 
 ## Backends
 
@@ -60,7 +60,7 @@ docker run -p 8080:8080 -e STREAMSTORE_PG_CONNECTION="Host=…;Database=…;User
 Connect a client at `esdb://127.0.0.1:8080?tls=false`.
 
 > This is a **minimal** host (storage service only — no TLS/auth/cold-storage). A production deployment adds
-> those around it (e.g. PowerModels.Backend's worker host wraps it with Azure blob cold storage + a global
+> those around it (e.g. ReactiveDomain.Backend's worker host wraps it with Azure blob cold storage + a global
 > lock).
 
 ## Tests

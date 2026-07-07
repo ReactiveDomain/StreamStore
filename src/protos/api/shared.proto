@@ -1,7 +1,7 @@
 syntax = "proto3";
 package event_store.client;
-option java_package = "io.powermodels.database.proto.shared";
-option csharp_namespace = "PowerModels.Persistence";
+option java_package = "io.reactivedomain.streamstore.proto.shared";
+option csharp_namespace = "ReactiveDomain.StreamStore";
 
 import "google/protobuf/empty.proto";
 

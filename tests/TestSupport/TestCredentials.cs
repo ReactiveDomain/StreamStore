@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public static class TestCredentials {
 	public static readonly UserCredentials Root = new("admin", "changeit");

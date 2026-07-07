@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class AllReadTestSetup {
 	public static async Task<(Position First, Position Last)> StreamGlobalPositions(

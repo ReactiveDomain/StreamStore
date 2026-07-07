@@ -1,7 +1,7 @@
 using Grpc.Core;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Targeted, deterministic (no-timing) coverage of the append idempotency COLD path —
 // RetryAppendStrippingIdempotentEvents (src/Grpc/Streams.Append.cs). Each re-append targets the
@@ -114,15 +114,15 @@ public sealed class idempotency_cold_path : IDisposable {
 
 	[Fact]
 	public async Task cold_path_writes_index_links_only_for_new_suffix() {
-		// A separator-less stream name gets $et- links but no $ce- links, so the LinkTo count equals the
-		// number of distinct user events — making "were B,C re-linked?" directly checkable.
+		// A separator-less stream name gets $et- links but no $ce- links, so the only LinkTo rows are the
+		// per-event $et- links plus the single $streams creation link — making "were B,C re-linked?" checkable.
 		var stream = "idemlinkstream";
 		await _harness.AppendAsync(stream, NoStream, A, B, C);
 		await _harness.AppendAsync(stream, Any, B, C, D, E);
 
-		// 5 distinct user events => exactly 5 $et- link rows. If the stripped B,C had been re-linked we
-		// would see 7.
-		Assert.Equal(5, _harness.CountByType(Constants.EventTypes.LinkTo));
+		// 5 distinct user events => 5 $et- link rows, + 1 "0@idemlinkstream" $streams creation link = 6. If the
+		// stripped B,C had been re-linked we would see 8.
+		Assert.Equal(6, _harness.CountByType(Constants.EventTypes.LinkTo));
 		Assert.DoesNotContain('-', stream); // guards the no-$ce- assumption above
 	}
 

@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 4: pins a behavior change introduced by moving from `VACUUM INTO` to the built-in Online Backup
 // API. `VACUUM INTO` fails if the destination file already exists; BackupDatabase opens the destination

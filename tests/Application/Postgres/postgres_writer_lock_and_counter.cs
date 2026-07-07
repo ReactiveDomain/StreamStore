@@ -1,10 +1,10 @@
 using KurrentDB.Client;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Grpc;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class postgres_writer_lock_second_instance {
 	[Fact]

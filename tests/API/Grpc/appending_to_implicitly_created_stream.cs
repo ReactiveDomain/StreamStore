@@ -1,7 +1,7 @@
 using KurrentDB.Client;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore.Testing;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class appending_to_implicitly_created_stream
 	: IClassFixture<appending_to_implicitly_created_stream.Fixture> {

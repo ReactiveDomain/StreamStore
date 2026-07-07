@@ -1,6 +1,6 @@
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 internal static class SubscriptionTestSetup {
 	public static async Task<StreamPosition> EventTypeIndexTailAsync(

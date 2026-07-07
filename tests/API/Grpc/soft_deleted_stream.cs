@@ -1,7 +1,7 @@
 using System.Text.Json;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	private readonly Fixture _fixture;
@@ -43,14 +43,15 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	}
 
 	[Theory, MemberData(nameof(RecreatingTestCases))]
-	public async Task recreated_with_any_expected_version(
+	public async Task recreated_restores_events_with_any_expected_version(
 		StreamState expectedState, string name) {
 		var stream = $"{_fixture.GetStreamName()}_{name}";
 
+		var original = _fixture.CreateTestEvents().ToArray();
 		var writeResult = await _fixture.Client.AppendToStreamAsync(
 			stream,
 			StreamState.NoStream,
-			_fixture.CreateTestEvents());
+			original);
 
 		Assert.Equal(StreamState.StreamRevision(0), writeResult.NextExpectedStreamState);
 
@@ -68,25 +69,27 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			.Select(x => x.Event)
 			.ToArrayAsync();
 
-		Assert.Equal(3, actual.Length);
-		Assert.Equal(events.Select(x => x.EventId), actual.Select(x => x.EventId));
+		// Un-delete restores the pre-delete event AND the newly appended ones (the events were never removed) —
+		// no forced truncate floor. Divergence from KurrentDB, whose recreate hides the old generation.
+		Assert.Equal(original.Concat(events).Select(x => x.EventId), actual.Select(x => x.EventId));
 		Assert.Equal(
-			Enumerable.Range(1, 3).Select(i => new StreamPosition((ulong)i)),
+			Enumerable.Range(0, 4).Select(i => new StreamPosition((ulong)i)),
 			actual.Select(x => x.EventNumber));
 
 		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
-		Assert.Equal(new StreamPosition(1), metadata.Metadata.TruncateBefore);
+		Assert.Null(metadata.Metadata.TruncateBefore);
 		Assert.Equal(new StreamPosition(1), metadata.MetastreamRevision);
 	}
 
 	[Fact]
-	public async Task recreated_with_expected_version() {
+	public async Task recreated_restores_events_with_expected_version() {
 		var stream = _fixture.GetStreamName();
 
+		var original = _fixture.CreateTestEvents().ToArray();
 		var writeResult = await _fixture.Client.AppendToStreamAsync(
 			stream,
 			StreamState.NoStream,
-			_fixture.CreateTestEvents());
+			original);
 
 		Assert.Equal(StreamState.StreamRevision(0), writeResult.NextExpectedStreamState);
 
@@ -105,37 +108,41 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			.Select(x => x.Event)
 			.ToArrayAsync();
 
-		Assert.Equal(3, actual.Length);
-		Assert.Equal(events.Select(x => x.EventId), actual.Select(x => x.EventId));
+		// Restored: pre-delete event + the three new ones; no truncate floor.
+		Assert.Equal(original.Concat(events).Select(x => x.EventId), actual.Select(x => x.EventId));
 		Assert.Equal(
-			Enumerable.Range(1, 3).Select(i => new StreamPosition((ulong)i)),
+			Enumerable.Range(0, 4).Select(i => new StreamPosition((ulong)i)),
 			actual.Select(x => x.EventNumber));
 
 		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
-		Assert.Equal(new StreamPosition(1), metadata.Metadata.TruncateBefore);
+		Assert.Null(metadata.Metadata.TruncateBefore);
 		Assert.Equal(new StreamPosition(1), metadata.MetastreamRevision);
 	}
 
 	[Fact]
-	public async Task recreated_preserves_metadata_except_truncate_before() {
+	public async Task recreated_preserves_metadata_and_restores_events() {
 		const int count = 2;
 		var stream = _fixture.GetStreamName();
 
+		var original = _fixture.CreateTestEvents(count).ToArray();
 		var writeResult = await _fixture.Client.AppendToStreamAsync(
 			stream,
 			StreamState.NoStream,
-			_fixture.CreateTestEvents(count));
+			original);
 
 		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
 
+		// Real metadata — no $tb sentinel. Under the lifecycle-state model truncation is not deletion, so a soft
+		// delete is performed via the Delete API, not by setting $tb = MaxValue.
 		var streamMetadata = new StreamMetadata(
 			acl: new StreamAcl(deleteRole: "some-role"),
 			maxCount: 100,
-			truncateBefore: new StreamPosition(long.MaxValue), // 1 less than End
 			customMetadata: _customMetadata);
-		writeResult = await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream,
-			streamMetadata);
-		Assert.Equal(StreamState.StreamRevision(0), writeResult.NextExpectedStreamState);
+		await _fixture.Client.SetStreamMetadataAsync(stream, StreamState.NoStream, streamMetadata);
+
+		// Soft-delete, then un-delete by appending. The custom metadata ($maxCount/$acl/custom) survives the
+		// round-trip AND the pre-delete events are restored (no $tb floor forced in) — the client set no $tb.
+		await _fixture.Client.DeleteAsync(stream, StreamState.StreamRevision(1));
 
 		var events = _fixture.CreateTestEvents(3).ToArray();
 
@@ -147,17 +154,14 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			.Select(x => x.Event)
 			.ToArrayAsync();
 
-		Assert.Equal(3, actual.Length);
-		Assert.Equal(events.Select(x => x.EventId), actual.Select(x => x.EventId));
+		Assert.Equal(original.Concat(events).Select(x => x.EventId), actual.Select(x => x.EventId));
 		Assert.Equal(
-			Enumerable.Range(count, 3).Select(i => new StreamPosition((ulong)i)),
+			Enumerable.Range(0, count + 3).Select(i => new StreamPosition((ulong)i)),
 			actual.Select(x => x.EventNumber));
 
-		var expected = new StreamMetadata(streamMetadata.MaxCount, streamMetadata.MaxAge, new StreamPosition(2),
-			streamMetadata.CacheControl, streamMetadata.Acl, streamMetadata.CustomMetadata);
+		// Metadata preserved exactly, including no truncate-before (the events stay visible).
 		var metadataResult = await _fixture.Client.GetStreamMetadataAsync(stream);
-		Assert.Equal(new StreamPosition(1), metadataResult.MetastreamRevision);
-		Assert.Equal(expected, metadataResult.Metadata);
+		Assert.Equal(streamMetadata, metadataResult.Metadata);
 	}
 
 	[Fact]
@@ -174,19 +178,24 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 
 		await _fixture.Client.TombstoneAsync(stream, StreamState.Any);
 
+		// The tombstoned stream is gone: reads and appends throw StreamDeleted.
 		var ex = await Assert.ThrowsAsync<StreamDeletedException>(
 			() => _fixture.Client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start)
 				.ToArrayAsync().AsTask());
 
 		Assert.Equal(stream, ex.Stream);
 
-		ex = await Assert.ThrowsAsync<StreamDeletedException>(()
-			=> _fixture.Client.GetStreamMetadataAsync(stream));
-
-		Assert.Equal(SystemStreams.MetastreamOf(stream), ex.Stream);
-
 		await Assert.ThrowsAsync<StreamDeletedException>(
 			() => _fixture.Client.AppendToStreamAsync(stream, StreamState.Any, _fixture.CreateTestEvents()));
+
+		// But the metastream stays READABLE so the hard-delete is recoverable from the stream's metadata:
+		// GetStreamMetadata returns the final metadata (carried by the $streamHardDeleted marker) instead of
+		// throwing. The metastream is, however, NOT writeable — SetStreamMetadata throws StreamDeleted.
+		var metadata = await _fixture.Client.GetStreamMetadataAsync(stream);
+		Assert.Equal(stream, metadata.StreamName);
+
+		await Assert.ThrowsAsync<StreamDeletedException>(
+			() => _fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 10)));
 	}
 
 	[Fact]
@@ -237,9 +246,9 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	public async Task appends_multiple_writes_expected_version_any() {
 		var stream = _fixture.GetStreamName();
 
+		var original = _fixture.CreateTestEvents(2).ToArray();
 		var writeResult =
-			await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream,
-				_fixture.CreateTestEvents(2));
+			await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, original);
 
 		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
 
@@ -260,13 +269,16 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			.Select(x => x.Event)
 			.ToArrayAsync();
 
-		Assert.Equal(firstEvents.Concat(secondEvents).Select(x => x.EventId), actual.Select(x => x.EventId));
-		Assert.Equal(Enumerable.Range(2, 5).Select(i => new StreamPosition((ulong)i)),
+		// Un-delete (the first append) restores the two pre-delete events; both appends then add on top → all 7
+		// visible, contiguous from revision 0, no truncate floor.
+		Assert.Equal(original.Concat(firstEvents).Concat(secondEvents).Select(x => x.EventId),
+			actual.Select(x => x.EventId));
+		Assert.Equal(Enumerable.Range(0, 7).Select(i => new StreamPosition((ulong)i)),
 			actual.Select(x => x.EventNumber));
 
 		var metadataResult = await _fixture.Client.GetStreamMetadataAsync(stream);
 
-		Assert.Equal(new StreamPosition(2), metadataResult.Metadata.TruncateBefore);
+		Assert.Null(metadataResult.Metadata.TruncateBefore);
 		Assert.Equal(new StreamPosition(1), metadataResult.MetastreamRevision);
 	}
 
@@ -310,8 +322,8 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			maxCount: 100,
 			customMetadata: _customMetadata);
 
-		var writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream,
-			_fixture.CreateTestEvents(count));
+		var original = _fixture.CreateTestEvents(count).ToArray();
+		var writeResult = await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, original);
 
 		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
 
@@ -322,18 +334,22 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 			StreamState.StreamRevision(0),
 			streamMetadata);
 
-		Assert.Equal(StreamState.StreamRevision(1), writeResult.NextExpectedStreamState);
+		// The metastream now holds $streamSoftDeleted (0), the client's $metadata (1), and the server's
+		// $streamUndeleted recreate marker (2), so the reported head is 2 — the true metastream version the client's
+		// next optimistic metadata write must expect.
+		Assert.Equal(StreamState.StreamRevision(2), writeResult.NextExpectedStreamState);
 
+		// Un-delete via a metadata write that sets no $tb: the pre-delete events are restored (not hidden), so the
+		// read returns them rather than being empty. The client's metadata is honored exactly.
 		var actual = await _fixture.Client
 			.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start)
+			.Select(x => x.Event)
 			.ToArrayAsync();
 
-		Assert.Empty(actual);
+		Assert.Equal(original.Select(x => x.EventId), actual.Select(x => x.EventId));
 
 		var metadataResult = await _fixture.Client.GetStreamMetadataAsync(stream);
-		var expected = new StreamMetadata(streamMetadata.MaxCount, streamMetadata.MaxAge, new StreamPosition(count),
-			streamMetadata.CacheControl, streamMetadata.Acl, streamMetadata.CustomMetadata);
-		Assert.Equal(expected, metadataResult.Metadata);
+		Assert.Equal(streamMetadata, metadataResult.Metadata);
 	}
 
 	public class Fixture : ESDBClientFixture {

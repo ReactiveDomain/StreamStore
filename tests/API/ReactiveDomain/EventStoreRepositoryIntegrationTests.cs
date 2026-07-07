@@ -4,7 +4,7 @@ using ReactiveDomain.Foundation;
 using ReactiveDomain.Testing;
 using Xunit;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 /// <summary>
 /// ReactiveDomain's canonical StreamStoreRepository conformance suite, copied verbatim from

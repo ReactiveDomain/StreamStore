@@ -4,9 +4,9 @@ using KurrentDB.Client;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence.Streams;
+using ReactiveDomain.StreamStore.Streams;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Base for the backup tests. xUnit creates a fresh instance per test, so each test gets its own
 // SQLite database file and in-process Streams service. The service is driven directly (no Kestrel /

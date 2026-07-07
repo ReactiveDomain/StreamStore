@@ -1,7 +1,7 @@
 using System.Text;
 using KurrentDB.Client;
 
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 public class read_all_events_forward_with_linkto_passed_max_count
 	: IClassFixture<read_all_events_forward_with_linkto_passed_max_count.Fixture> {
@@ -22,16 +22,19 @@ public class read_all_events_forward_with_linkto_passed_max_count
 		public ResolvedEvent[] Events { get; private set; } = [];
 
 		protected override async Task Given() {
-			await Client.AppendToStreamAsync(DeletedStream, StreamState.Any, CreateTestEvents());
-			await Client.SetStreamMetadataAsync(DeletedStream, StreamState.Any,
-				new StreamMetadata(maxCount: 2));
-			await Client.AppendToStreamAsync(DeletedStream, StreamState.Any, CreateTestEvents());
+			// The link is created while revision 0 is still visible (append-time validation rejects links to
+			// already-trimmed targets); the target then falls below the $maxCount floor via later appends, so
+			// the read path — the subject of this test — sees a link whose target is no longer visible.
 			await Client.AppendToStreamAsync(DeletedStream, StreamState.Any, CreateTestEvents());
 			await Client.AppendToStreamAsync(LinkedStream, StreamState.Any, [
 				new EventData(
 					Uuid.NewUuid(), SystemEventTypes.LinkTo, Encoding.UTF8.GetBytes("0@" + DeletedStream),
 					Array.Empty<byte>(), Constants.Metadata.ContentTypes.ApplicationOctetStream)
 			]);
+			await Client.SetStreamMetadataAsync(DeletedStream, StreamState.Any,
+				new StreamMetadata(maxCount: 2));
+			await Client.AppendToStreamAsync(DeletedStream, StreamState.Any, CreateTestEvents());
+			await Client.AppendToStreamAsync(DeletedStream, StreamState.Any, CreateTestEvents());
 		}
 
 		protected override async Task When() {

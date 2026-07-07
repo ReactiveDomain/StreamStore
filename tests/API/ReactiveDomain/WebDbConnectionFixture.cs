@@ -1,12 +1,12 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using PowerModels.Persistence;
-using PowerModels.Persistence.Grpc;
-using PowerModels.Persistence.Testing;
+using ReactiveDomain.StreamStore;
+using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Testing;
 using SpreadsheetAdapter;
 using IStreamStoreConnection = ReactiveDomain.IStreamStoreConnection;
 using UserCredentials = ReactiveDomain.UserCredentials;
 
-namespace PowerModels.Persistence.Tests;
+namespace ReactiveDomain.StreamStore.Tests;
 
 // Hosts the database gRPC Streams service in-process and exposes an ESDBConnectionWrapper
 // pointed at it as `Connection`. The API suite uses the shared gRPC host + database per backend.
@@ -19,7 +19,7 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 
 	public async Task InitializeAsync() {
 		if (StorageTarget.UseLocalDataStore) {
-			// The LocalDataStore (PowerModels.Persistence.DataStore) implements IStreamStoreConnection
+			// The LocalDataStore (ReactiveDomain.StreamStore.DataStore) implements IStreamStoreConnection
 			// directly and in-process, so there is no gRPC host or web DB to point at — exercise it raw.
 			var dataStore = new DataStore("WebDbFixture");
 			dataStore.Connect();

@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Pure (no-DB) tests for the in-schema name normalization that backs header-scoped partitioning: the partition
 // prefix is stripped on the way into a schema and re-added on the way out.

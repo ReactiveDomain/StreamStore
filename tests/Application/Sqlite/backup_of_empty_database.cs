@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence;
+namespace ReactiveDomain.StreamStore;
 
 // Gap 5a: backing up a database with no events should still produce a valid, queryable copy with the
 // schema in place and zero rows — not a missing or malformed file.

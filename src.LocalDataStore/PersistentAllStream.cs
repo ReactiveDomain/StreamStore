@@ -3,7 +3,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using ReactiveDomain;
 
-namespace PowerModels.Persistence {
+namespace ReactiveDomain.StreamStore {
 	public class PersistentAllStream : IStream, IDisposable {
 		private readonly FileStream _fs;
 		private readonly SinglyLinkedList _allStream;

@@ -1,4 +1,4 @@
-namespace PowerModels.Persistence.Grpc;
+namespace ReactiveDomain.StreamStore.Grpc;
 
 public enum StorageBackend {
 	Sqlite,
