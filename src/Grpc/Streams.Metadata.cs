@@ -88,12 +88,6 @@ partial class Streams {
 		};
 	}
 
-	private bool IsSoftDeleted(DbCommand command, StreamName streamName) =>
-		GetState(command, streamName) == Constants.Streams.StateSoftDeleted;
-
-	private bool IsHardDeleted(DbCommand command, StreamName streamName) =>
-		GetState(command, streamName) == Constants.Streams.StateHardDeleted;
-
 	// Single-query read state for the read paths: the hard-deleted flag, last version, and the visibility floor /
 	// soft-delete flag — all from the stream's own materialized row (version/deleted/max_count/truncate_before).
 	// This replaced the former three-lookup sequence (a deleted check + a version check + a visibility lookup that
@@ -216,7 +210,7 @@ partial class Streams {
 	private (long position, StreamHeaderCacheEntry header) WriteMetastreamEvent(
 		PartitionWriter writer, DbCommand command, StreamName metastream, string eventType, string contentType,
 		byte[] data, long lastUsedPosition, bool mirrorMetadata, bool bypassStreamHeaderCache = false) {
-		var (metaStreamIdInternal, metaVersion, _, deleted) = bypassStreamHeaderCache
+		var (metaStreamIdInternal, metaVersion, _, metaState) = bypassStreamHeaderCache
 			? GetOrCreateStreamHeaderFromDb(writer, command, metastream)
 			: GetOrCreateStreamHeader(writer, command, metastream);
 
@@ -254,7 +248,7 @@ partial class Streams {
 			MirrorMetadataToStreamRow(command, OriginalStreamOf(metastream), data);
 		}
 
-		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, deleted));
+		return (position, new StreamHeaderCacheEntry(metaStreamIdInternal, newVersion, metaState));
 	}
 
 	private void SetState(DbCommand command, StreamName streamName, int state) {

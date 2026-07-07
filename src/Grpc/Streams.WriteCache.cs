@@ -5,11 +5,15 @@ partial class Streams {
 	// The read-through stream-header cache now lives on each PartitionWriter (one per schema), so a cached
 	// id_internal — which is assigned per schema — can never be served for the wrong partition. These thin helpers
 	// route to the writer's own cache; the single write loop per writer is the only mutator.
-	private readonly record struct StreamHeaderCacheEntry(long IdInternal, long Version, bool Deleted);
+	// State carries the full lifecycle tri-state (Active/SoftDeleted/HardDeleted) so append paths can make
+	// soft-delete decisions from the cached header without a separate state query.
+	private readonly record struct StreamHeaderCacheEntry(long IdInternal, long Version, int State) {
+		public bool Deleted => State == Constants.Streams.StateHardDeleted;
+	}
 
 	private static void PutStreamHeaderCache(PartitionWriter writer, StreamName streamName, long idInternal,
-		long version, bool deleted) =>
-		writer.PutHeader(streamName.HashedName, new StreamHeaderCacheEntry(idInternal, version, deleted));
+		long version, int state) =>
+		writer.PutHeader(streamName.HashedName, new StreamHeaderCacheEntry(idInternal, version, state));
 
 	private static void PutStreamHeaderCache(PartitionWriter writer, StreamName streamName,
 		StreamHeaderCacheEntry entry) =>

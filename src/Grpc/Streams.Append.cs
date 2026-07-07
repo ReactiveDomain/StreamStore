@@ -205,7 +205,7 @@ partial class Streams {
 
 	// DB-only header lookup; does not read or write the in-memory cache. Used inside uncommitted
 	// host-side writes where callers publish cache entries explicitly after commit.
-	private (long id, long version, long position, bool deleted)
+	private (long id, long version, long position, int state)
 		GetOrCreateStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) =>
 		LoadStreamHeaderFromDb(writer, command, streamName);
 
@@ -213,29 +213,29 @@ partial class Streams {
 	// Serve it on a hit and touch the DB only on a miss. Position is never cached — it always reflects the
 	// latest committed global position. batchOverlay supplies in-flight headers for streams touched earlier
 	// in the same append batch and takes priority over the persistent cache.
-	private (long id, long version, long position, bool deleted)
+	private (long id, long version, long position, int state)
 		GetOrCreateStreamHeader(PartitionWriter writer, DbCommand command, StreamName streamName,
 			Dictionary<string, StreamHeaderCacheEntry>? batchOverlay = null) {
 		if (batchOverlay?.TryGetValue(streamName.HashedName, out var overlay) == true) {
 			// Position is meaningless for an in-flight batch stream (the batch tracks its own running
 			// position) and is discarded by the only caller, so skip the per-event global-position lookup —
 			// a MAX(position) scan on SQLite that would otherwise run once per event in a large append.
-			return (overlay.IdInternal, overlay.Version, 0L, overlay.Deleted);
+			return (overlay.IdInternal, overlay.Version, 0L, overlay.State);
 		}
 
 		if (writer.TryGetHeader(streamName.HashedName, out var cached)) {
-			return (cached.IdInternal, cached.Version, CurrentGlobalPosition(writer, command), cached.Deleted);
+			return (cached.IdInternal, cached.Version, CurrentGlobalPosition(writer, command), cached.State);
 		}
 
-		var (idInternal, version, position, deleted) = LoadStreamHeaderFromDb(writer, command, streamName);
-		PutStreamHeaderCache(writer, streamName, idInternal, version, deleted);
-		return (idInternal, version, position, deleted);
+		var (idInternal, version, position, state) = LoadStreamHeaderFromDb(writer, command, streamName);
+		PutStreamHeaderCache(writer, streamName, idInternal, version, state);
+		return (idInternal, version, position, state);
 	}
 
 	private long CurrentGlobalPosition(PartitionWriter writer, DbCommand command) =>
 		_backend == StorageBackend.Postgres ? writer.NextPosition : ReadGlobalMaxPosition(command);
 
-	private (long id, long version, long position, bool deleted)
+	private (long id, long version, long position, int state)
 		LoadStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) {
 		var position = _backend == StorageBackend.Postgres
 			? writer.NextPosition
@@ -253,10 +253,9 @@ partial class Streams {
 		using var reader = command.ExecuteReaderLogged(_logger);
 		if (reader.Read()) {
 			command.Parameters.Clear();
-			// The cached/threaded "deleted" flag means hard-deleted (a tombstone blocks writes); soft-delete is
-			// detected separately from the state column where the recreate decision is made.
-			var deleted = ToInt(reader.GetValue(2)) == Constants.Streams.StateHardDeleted;
-			return (reader.GetInt64(0), reader.GetInt64(1), position, deleted);
+			// The full lifecycle tri-state (Active/SoftDeleted/HardDeleted) is threaded through the header so
+			// append paths derive both the hard-delete guard and the soft-delete recreate decision from one read.
+			return (reader.GetInt64(0), reader.GetInt64(1), position, ToInt(reader.GetValue(2)));
 		}
 
 		reader.Close();
@@ -264,6 +263,6 @@ partial class Streams {
 
 		var streamIdInternal = InsertStreamAndGetInternalId(command, streamName);
 		command.Parameters.Clear();
-		return (streamIdInternal, -1, position, false);
+		return (streamIdInternal, -1, position, Constants.Streams.StateActive);
 	}
 }

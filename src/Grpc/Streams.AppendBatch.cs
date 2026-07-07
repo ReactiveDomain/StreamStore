@@ -38,9 +38,9 @@ partial class Streams {
 
 		if (events.Count == 0) {
 			using var emptyCommand = writer.Connection.CreateCommand();
-			var (_, emptyRevision, emptyPosition, emptyDeleted) =
+			var (_, emptyRevision, emptyPosition, emptyState) =
 				GetOrCreateStreamHeader(writer, emptyCommand, streamName);
-			if (emptyDeleted) {
+			if (emptyState == Constants.Streams.StateHardDeleted) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
 
@@ -61,21 +61,27 @@ partial class Streams {
 
 		BeginStreamHeaderCacheScope(writer);
 		try {
-			var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
+			var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
 
-			if (deleted) {
+			if (state == Constants.Streams.StateHardDeleted) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 			}
+
+			// The target's own tri-state comes from the (coherent, single-writer) header cache; a metastream's
+			// OWNER state still needs one direct lookup — compute the owner name and its state exactly once.
+			var isMetastream = IsMetastream(streamName);
+			var ownerStream = isMetastream ? OriginalStreamOf(streamName) : streamName;
+			var ownerState = isMetastream ? GetState(command, ownerStream) : state;
 
 			// A hard-deleted stream's metastream stays READABLE but not WRITEABLE: once the underlying stream is
 			// tombstoned, reject metadata writes to $$<stream> (the metastream row itself is not tombstoned, so it
 			// can still be read for the $streamHardDeleted marker).
-			if (IsMetastream(streamName) && IsHardDeleted(command, OriginalStreamOf(streamName))) {
-				throw RpcExceptions.StreamDeleted(OriginalStreamOf(streamName).OriginalName);
+			if (isMetastream && ownerState == Constants.Streams.StateHardDeleted) {
+				throw RpcExceptions.StreamDeleted(ownerStream.OriginalName);
 			}
 
-			var softDeletedStream = !IsMetastream(streamName) && IsSoftDeleted(command, streamName);
-			var softDeletedMeta = IsMetastream(streamName) && IsSoftDeleted(command, OriginalStreamOf(streamName));
+			var softDeletedStream = !isMetastream && state == Constants.Streams.StateSoftDeleted;
+			var softDeletedMeta = isMetastream && ownerState == Constants.Streams.StateSoftDeleted;
 
 			if (softDeletedStream && expectedVersion == -4) {
 				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
@@ -91,13 +97,15 @@ partial class Streams {
 			if (!VersionSatisfied(revision)) {
 				// The header may have been served from the in-memory cache. Before returning a conflict to
 				// the client, reconcile against authoritative DB state so a stale cache entry can't produce a
-				// spurious WrongExpectedVersion (or hide a tombstone).
-				(streamIdInternal, revision, position, deleted) = LoadStreamHeaderFromDb(writer, command, streamName);
-				PutStreamHeaderCache(writer, streamName, streamIdInternal, revision, deleted);
+				// spurious WrongExpectedVersion (or hide a tombstone / soft delete).
+				(streamIdInternal, revision, position, state) = LoadStreamHeaderFromDb(writer, command, streamName);
+				PutStreamHeaderCache(writer, streamName, streamIdInternal, revision, state);
 
-				if (deleted) {
+				if (state == Constants.Streams.StateHardDeleted) {
 					throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 				}
+
+				softDeletedStream = !isMetastream && state == Constants.Streams.StateSoftDeleted;
 
 				if (!VersionSatisfied(revision)) {
 					RollbackStreamHeaderCacheScope(writer);
@@ -164,6 +172,13 @@ partial class Streams {
 			RollbackStreamHeaderCacheScope(writer);
 			foreach (var (hashed, entry) in plan.UpdatedHeaders) {
 				writer.PutHeader(hashed, entry);
+			}
+
+			// A direct-metastream recreate (softDeletedMeta) flipped the OWNER stream's state to Active, but only
+			// the metastream's header is in UpdatedHeaders — evict the owner's entry so the next read-through
+			// rebuilds it with the new state instead of serving a stale SoftDeleted header.
+			if (softDeletedMeta) {
+				RemoveStreamHeaderCache(writer, ownerStream);
 			}
 
 			return new AppendResp {
@@ -297,9 +312,9 @@ partial class Streams {
 						userPosition);
 
 					batchOverlay[eventTypeStreamName.HashedName] =
-						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, false);
+						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, Constants.Streams.StateActive);
 					updatedHeaders[eventTypeStreamName.HashedName] =
-						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, false);
+						new StreamHeaderCacheEntry(eventTypeStreamIdInternal, etRevision, Constants.Streams.StateActive);
 
 					if (writeCategoryLink) {
 						var ceRevision = ++categoryVersion;
@@ -315,9 +330,9 @@ partial class Streams {
 						streamFinalVersion[categoryStreamIdInternal] = ceRevision;
 						streamFinalPosition[categoryStreamIdInternal] = cePosition;
 						batchOverlay[categoryStreamName.HashedName] =
-							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, false);
+							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, Constants.Streams.StateActive);
 						updatedHeaders[categoryStreamName.HashedName] =
-							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, false);
+							new StreamHeaderCacheEntry(categoryStreamIdInternal, ceRevision, Constants.Streams.StateActive);
 					}
 
 					if (writeStreamsIndexLink && userRevision == 0) {
@@ -334,9 +349,9 @@ partial class Streams {
 						streamFinalVersion[streamsIndexStreamIdInternal] = siRevision;
 						streamFinalPosition[streamsIndexStreamIdInternal] = siPosition;
 						batchOverlay[streamsIndexName.HashedName] =
-							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, false);
+							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, Constants.Streams.StateActive);
 						updatedHeaders[streamsIndexName.HashedName] =
-							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, false);
+							new StreamHeaderCacheEntry(streamsIndexStreamIdInternal, siRevision, Constants.Streams.StateActive);
 					}
 
 					streamFinalVersion[streamIdInternal] = userRevision;
@@ -351,7 +366,10 @@ partial class Streams {
 			ArrayPool<byte>.Shared.Return(categoryMessageBytes);
 		}
 
-		updatedHeaders[streamName.HashedName] = new StreamHeaderCacheEntry(streamIdInternal, revision, false);
+		// Post-commit the appended-to stream is always Active: a soft-deleted stream is un-deleted by this very
+		// append (WriteUndeleteTransition), and a hard-deleted one was rejected before planning.
+		updatedHeaders[streamName.HashedName] =
+			new StreamHeaderCacheEntry(streamIdInternal, revision, Constants.Streams.StateActive);
 
 		var updateStreamIds = new List<long>();
 		var updateVersions = new List<long>();

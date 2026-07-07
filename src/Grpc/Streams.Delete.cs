@@ -54,9 +54,9 @@ partial class Streams {
 			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
 		}
 
-		var (streamIdInternal, revision, position, deleted) = GetOrCreateStreamHeader(writer, command, streamName);
+		var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
 
-		if (deleted) {
+		if (state == Constants.Streams.StateHardDeleted) {
 			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
 		}
 
