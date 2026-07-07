@@ -54,77 +54,91 @@ partial class Streams {
 			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
 		}
 
-		var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
+		// GetOrCreateStreamHeader can speculatively INSERT a streams row for a never-existent stream inside this
+		// uncommitted transaction AND cache its id_internal. A failure below (e.g. WrongExpectedVersion) rolls the
+		// row back with the transaction, so the cache entry must be rolled back too — otherwise a later append is
+		// served the phantom id_internal and writes events attached to a nonexistent stream. Same scope pattern as
+		// AppendToStreamCore.
+		BeginStreamHeaderCacheScope(writer);
+		try {
+			var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
 
-		if (state == Constants.Streams.StateHardDeleted) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			if (state == Constants.Streams.StateHardDeleted) {
+				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			}
+
+			// Mirror soft Delete's expected-version decoding (Any / StreamExists / NoStream / exact). The previous
+			// `expectedVersion != -2 && expectedVersion != revision` decoded only Any, so Tombstone(StreamExists)
+			// on an existing stream computed `-4 != revision` and wrongly threw — KurrentDB lets it succeed.
+			var versionOk = expectedVersion switch {
+				-2 => true,            // Any
+				-4 => revision >= 0,   // StreamExists
+				-1 => revision < 0,    // NoStream
+				_ => expectedVersion == revision
+			};
+
+			if (!versionOk) {
+				throw RpcExceptions.WrongExpectedVersion("tombstone", streamName.OriginalName, expectedVersion, revision);
+			}
+
+			position++;
+			var positionColumn = PositionColumn;
+			command.CommandText =
+				$"""
+				INSERT INTO messages(
+					event_id, stream_id_internal, {positionColumn}, stream_version, created_utc, content_type, type, data, metadata
+				)
+				VALUES(
+					@eventId, @id, @position, @streamVersion, @createdUtc, @contentType, @type, @data, @metadata
+				);
+				UPDATE streams
+				SET state = @state
+				WHERE id_internal = @id;
+				""";
+			command.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
+			command.AddWithValue("@id", streamIdInternal);
+			command.AddWithValue("@position", position);
+			command.AddWithValue("@streamVersion", long.MaxValue);
+			command.AddWithValue("@createdUtc", _systemClock.UtcNow.ToString("O"));
+			command.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationOctetStream);
+			command.AddWithValue("@type", Constants.EventTypes.StreamDeleted);
+			command.AddWithValue("@data", Array.Empty<byte>());
+			command.AddWithValue("@metadata", Array.Empty<byte>());
+			command.AddWithValue("@state", Constants.Streams.StateHardDeleted);
+
+			command.ExecuteNonQueryLogged(_logger);
+
+			command.Parameters.Clear();
+
+			// Record the hard-delete explicitly in the metastream (data = the stream's final metadata) and leave the
+			// metastream READABLE — GetStreamMetadata on a tombstoned stream returns this $streamHardDeleted marker.
+			// The metastream is made read-only by the original stream's HardDeleted state (see the metastream write
+			// guard in AppendStreamCore), not by tombstoning the metastream row itself.
+			var metastream = MetastreamOf(streamName);
+			var existingMeta = GetLatestMetadataJson(command, streamName);
+			var finalMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
+			(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
+				Constants.EventTypes.StreamHardDeleted, Constants.Metadata.ContentTypes.ApplicationJson, finalMeta,
+				position, mirrorMetadata: false, bypassStreamHeaderCache: true);
+
+			transaction.Commit();
+			CommitWritePosition(writer, position);
+
+			// Revert speculative cache entries from the header lookup, then apply committed truth: evict the
+			// tombstoned stream (next read-through reloads it HardDeleted) and publish the metastream's new head.
+			RollbackStreamHeaderCacheScope(writer);
+			RemoveStreamHeaderCache(writer, streamName);
+			PutStreamHeaderCache(writer, metastream, metastreamHeader);
+
+			_activity.Writer.TryWrite(default);
+
+			return new TombstoneResp {
+				Position = new() { CommitPosition = (ulong)position, PreparePosition = (ulong)position }
+			};
+		} catch {
+			RollbackStreamHeaderCacheScope(writer);
+			throw;
 		}
-
-		// Mirror soft Delete's expected-version decoding (Any / StreamExists / NoStream / exact). The previous
-		// `expectedVersion != -2 && expectedVersion != revision` decoded only Any, so Tombstone(StreamExists)
-		// on an existing stream computed `-4 != revision` and wrongly threw — KurrentDB lets it succeed.
-		var versionOk = expectedVersion switch {
-			-2 => true,            // Any
-			-4 => revision >= 0,   // StreamExists
-			-1 => revision < 0,    // NoStream
-			_ => expectedVersion == revision
-		};
-
-		if (!versionOk) {
-			throw RpcExceptions.WrongExpectedVersion("tombstone", streamName.OriginalName, expectedVersion, revision);
-		}
-
-		position++;
-		var positionColumn = PositionColumn;
-		command.CommandText =
-			$"""
-			INSERT INTO messages(
-				event_id, stream_id_internal, {positionColumn}, stream_version, created_utc, content_type, type, data, metadata
-			)
-			VALUES(
-				@eventId, @id, @position, @streamVersion, @createdUtc, @contentType, @type, @data, @metadata
-			);
-			UPDATE streams
-			SET state = @state
-			WHERE id_internal = @id;
-			""";
-		command.AddWithValue("@eventId", Guid.NewGuid().ToByteArray());
-		command.AddWithValue("@id", streamIdInternal);
-		command.AddWithValue("@position", position);
-		command.AddWithValue("@streamVersion", long.MaxValue);
-		command.AddWithValue("@createdUtc", _systemClock.UtcNow.ToString("O"));
-		command.AddWithValue("@contentType", Constants.Metadata.ContentTypes.ApplicationOctetStream);
-		command.AddWithValue("@type", Constants.EventTypes.StreamDeleted);
-		command.AddWithValue("@data", Array.Empty<byte>());
-		command.AddWithValue("@metadata", Array.Empty<byte>());
-		command.AddWithValue("@state", Constants.Streams.StateHardDeleted);
-
-		command.ExecuteNonQueryLogged(_logger);
-
-		command.Parameters.Clear();
-
-		// Record the hard-delete explicitly in the metastream (data = the stream's final metadata) and leave the
-		// metastream READABLE — GetStreamMetadata on a tombstoned stream returns this $streamHardDeleted marker.
-		// The metastream is made read-only by the original stream's HardDeleted state (see the metastream write
-		// guard in AppendStreamCore), not by tombstoning the metastream row itself.
-		var metastream = MetastreamOf(streamName);
-		var existingMeta = GetLatestMetadataJson(command, streamName);
-		var finalMeta = existingMeta is { Length: > 0 } ? existingMeta : EmptyMetadataJson;
-		(position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
-			Constants.EventTypes.StreamHardDeleted, Constants.Metadata.ContentTypes.ApplicationJson, finalMeta,
-			position, mirrorMetadata: false, bypassStreamHeaderCache: true);
-
-		transaction.Commit();
-		CommitWritePosition(writer, position);
-
-		RemoveStreamHeaderCache(writer, streamName);
-		PutStreamHeaderCache(writer, metastream, metastreamHeader);
-
-		_activity.Writer.TryWrite(default);
-
-		return new TombstoneResp {
-			Position = new() { CommitPosition = (ulong)position, PreparePosition = (ulong)position }
-		};
 	}
 
 	private DeleteResp DeleteStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion) {
@@ -138,7 +152,8 @@ partial class Streams {
 		}
 
 		// One read of the stream's lifecycle state (version + hard/soft-deleted) instead of a header lookup plus a
-		// separate IsSoftDeleted query.
+		// separate IsSoftDeleted query. Unlike Tombstone, no header-cache scope is needed here: GetStreamReadState
+		// neither inserts a streams row nor writes the cache, so a failure below leaves nothing to roll back.
 		var (revision, deleted, _, softDeleted) = GetStreamReadState(command, streamName);
 
 		if (deleted) {

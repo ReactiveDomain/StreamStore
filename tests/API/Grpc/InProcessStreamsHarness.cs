@@ -97,6 +97,26 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 		await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
 	}
 
+	public async Task TombstoneAsync(string stream, long expectedRevision) {
+		var options = new TombstoneReq.Types.Options {
+			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
+		};
+		switch (expectedRevision) {
+			case -2:
+				options.Any = new Empty();
+				break;
+			case -1:
+				options.NoStream = new Empty();
+				break;
+			default:
+				options.Revision = (ulong)expectedRevision;
+				break;
+		}
+
+		await Streams.Tombstone(new TombstoneReq { Options = options },
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
 	public long QueryStreamVersion(string stream) {
 		using var connection = OpenData();
 		using var command = connection.CreateCommand();

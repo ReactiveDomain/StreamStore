@@ -1,3 +1,4 @@
+using Grpc.Core;
 using KurrentDB.Client;
 using PowerModels.Persistence.Streams;
 
@@ -64,6 +65,54 @@ public sealed class append_header_cache_rollback : IDisposable {
 		Assert.Equal(1ul, success.Success.CurrentRevision);
 
 		var events = await _harness.ReadStreamAsync(fresh);
+		Assert.Equal(2, events.Count);
+	}
+
+	// Tombstone shares GetOrCreateStreamHeader with Append, so a failed tombstone of a never-existent stream
+	// must honor the same invariant: the speculative header insert (cache + streams row) is fully reverted.
+	[Fact]
+	public async Task failed_tombstone_of_nonexistent_stream_leaves_no_phantom_header() {
+		const string ghost = "ghost-1";
+
+		await Assert.ThrowsAsync<RpcException>(() => _harness.TombstoneAsync(ghost, expectedRevision: 5));
+
+		Assert.False(_harness.TryGetHeaderCacheVersion(ghost, out _));
+		Assert.Null(_harness.QueryStreamVersionByOriginalName(ghost));
+	}
+
+	// End-to-end corruption repro: before the cache scope was added, the phantom id_internal survived the
+	// rollback, so this follow-up append attached its events to a nonexistent streams row — the append
+	// reported Success while the events were unreadable.
+	[Fact]
+	public async Task append_after_failed_tombstone_writes_readable_events() {
+		const string ghost = "ghost-2";
+
+		await Assert.ThrowsAsync<RpcException>(() => _harness.TombstoneAsync(ghost, expectedRevision: 5));
+
+		var success = await _harness.AppendAsync(ghost, NoStream, A, B);
+		Assert.Equal(AppendResp.ResultOneofCase.Success, success.ResultCase);
+		Assert.Equal(1ul, success.Success.CurrentRevision);
+
+		var events = await _harness.ReadStreamAsync(ghost);
+		Assert.Equal(2, events.Count);
+		Assert.Equal(1, _harness.QueryStreamVersionByOriginalName(ghost));
+	}
+
+	[Fact]
+	public async Task failed_tombstone_leaves_existing_cached_headers_intact() {
+		const string stream = "cart-9";
+
+		await _harness.AppendAsync(stream, NoStream, A, B);
+		Assert.True(_harness.TryGetHeaderCacheVersion(stream, out var versionBefore));
+		Assert.Equal(1, versionBefore);
+
+		await Assert.ThrowsAsync<RpcException>(() => _harness.TombstoneAsync(stream, expectedRevision: 7));
+
+		Assert.True(_harness.TryGetHeaderCacheVersion(stream, out var versionAfter));
+		Assert.Equal(versionBefore, versionAfter);
+
+		// And the stream is still fully usable.
+		var events = await _harness.ReadStreamAsync(stream);
 		Assert.Equal(2, events.Count);
 	}
 
