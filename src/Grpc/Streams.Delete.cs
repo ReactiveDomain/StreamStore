@@ -54,6 +54,14 @@ partial class Streams {
 			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
 		}
 
+		// System streams ($ce-/$et-/$streams/...) are server-managed indexes exempt from lifecycle state:
+		// GetStreamReadState hardcodes softDeleted=false for them and the index writers never re-check the
+		// deleted flag, so a delete here would split-brain reads vs link resolution (soft) or permanently
+		// corrupt the index while writes continue into it (tombstone). Reject instead.
+		if (streamName.OriginalName.StartsWith('$')) {
+			throw RpcExceptions.CannotDeleteSystemStream(streamName.OriginalName);
+		}
+
 		// GetOrCreateStreamHeader can speculatively INSERT a streams row for a never-existent stream inside this
 		// uncommitted transaction AND cache its id_internal. A failure below (e.g. WrongExpectedVersion) rolls the
 		// row back with the transaction, so the cache entry must be rolled back too — otherwise a later append is
@@ -149,6 +157,11 @@ partial class Streams {
 		// Metadata streams are not independently deletable; they are governed by their owning stream's lifecycle.
 		if (IsMetastream(streamName)) {
 			throw RpcExceptions.CannotDeleteMetastream(streamName.OriginalName);
+		}
+
+		// System streams are never deletable — see the matching guard and rationale in TombstoneStreamInternal.
+		if (streamName.OriginalName.StartsWith('$')) {
+			throw RpcExceptions.CannotDeleteSystemStream(streamName.OriginalName);
 		}
 
 		// One read of the stream's lifecycle state (version + hard/soft-deleted) instead of a header lookup plus a

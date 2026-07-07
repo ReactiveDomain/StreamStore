@@ -158,6 +158,8 @@ partial class Streams {
 
 		// $-prefixed system streams are exempt from $maxCount/$tb trimming; their materialized columns are left NULL
 		// by MirrorMetadataToStreamRow, so this early return keeps their floor at 0 (matching the SQL exemption).
+		// INVARIANT: system streams can never be soft-deleted — Delete/Tombstone reject $-prefixed names
+		// (CannotDeleteSystemStream guards in Streams.Delete.cs) — so hardcoding SoftDeleted=false here is safe.
 		if (streamName.OriginalName.StartsWith('$')) {
 			return (version, deleted, 0, false);
 		}

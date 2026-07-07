@@ -260,6 +260,42 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 	}
 
 	[Fact]
+	public async Task deleting_or_tombstoning_a_system_stream_is_rejected() {
+		var eventType = $"sys{Guid.NewGuid():N}";
+		var stream = _fixture.GetStreamName();
+		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream,
+			_fixture.CreateTestEvents(2, type: eventType));
+
+		// System streams ($et-/$ce-/$streams/...) are server-managed indexes exempt from lifecycle state; a
+		// soft delete would split-brain reads vs link resolution and a tombstone would permanently corrupt the
+		// index while writes continue into it. Both are rejected outright.
+		foreach (var systemStream in new[] { $"$et-{eventType}", "$streams" }) {
+			var del = await Assert.ThrowsAsync<RpcException>(() =>
+				_fixture.Client.DeleteAsync(systemStream, StreamState.Any));
+			Assert.Equal(StatusCode.FailedPrecondition, del.StatusCode);
+
+			var tomb = await Assert.ThrowsAsync<RpcException>(() =>
+				_fixture.Client.TombstoneAsync(systemStream, StreamState.Any));
+			Assert.Equal(StatusCode.FailedPrecondition, tomb.StatusCode);
+		}
+
+		// The index stayed fully readable...
+		var etEvents = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, $"$et-{eventType}", StreamPosition.Start, resolveLinkTos: true)
+			.ToArrayAsync();
+		Assert.Equal(2, etEvents.Length);
+
+		// ...and index writes continue: a new stream of the same type still lands in the $et index.
+		var second = stream + "-second";
+		await _fixture.Client.AppendToStreamAsync(second, StreamState.NoStream,
+			_fixture.CreateTestEvents(1, type: eventType));
+		var etAfter = await _fixture.Client
+			.ReadStreamAsync(Direction.Forwards, $"$et-{eventType}", StreamPosition.Start, resolveLinkTos: true)
+			.ToArrayAsync();
+		Assert.Equal(3, etAfter.Length);
+	}
+
+	[Fact]
 	public async Task undelete_restores_events_to_the_event_type_projection() {
 		var eventType = $"ut{Guid.NewGuid():N}";
 		var stream = _fixture.GetStreamName() + "-restore";

@@ -269,6 +269,8 @@ partial class Streams {
 		long streamsIndexStreamIdInternal = 0;
 		long streamsIndexVersion = -1;
 		if (writeStreamsIndexLink) {
+			// The discarded state is safe: $streams (like the $ce-/$et- headers above) is a $-prefixed system
+			// stream, and those can never be deleted (CannotDeleteSystemStream guards in Streams.Delete.cs).
 			(streamsIndexStreamIdInternal, streamsIndexVersion, _, _) =
 				GetOrCreateStreamHeader(writer, command, streamsIndexName, batchOverlay);
 		}
