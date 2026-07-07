@@ -239,6 +239,20 @@ public static class RpcExceptions {
 		new(new Status(StatusCode.InvalidArgument,
 			$"Cannot delete metadata stream '{streamName}' directly; delete its owning stream instead."));
 
+	// A client tried to Delete/Tombstone a $-prefixed system stream ($ce-/$et-/$streams/...). System streams are
+	// server-managed indexes exempt from lifecycle state (see GetStreamReadState); allowing deletion would leave
+	// reads, link resolution and the index writers disagreeing about their visibility.
+	public static RpcException CannotDeleteSystemStream(string streamName) =>
+		new(new Status(StatusCode.FailedPrecondition,
+			$"Cannot delete system stream '{streamName}'."));
+
+	// A write to a $$<stream> metastream whose event data is not a JSON object. The newest metastream event's
+	// data IS the stream's current metadata, so any other payload would poison metadata parsing and the
+	// lifecycle transitions that carry it forward.
+	public static RpcException InvalidMetastreamData(string streamName) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Metadata stream '{streamName}' only accepts events whose data is a JSON object (or empty)."));
+
 	public static RpcException UnknownPartitionPrefix(string prefix, string streamName) =>
 		new(new Status(StatusCode.FailedPrecondition,
 			$"Stream '{streamName}' has partition prefix '{prefix}' which is not a configured schema. " +

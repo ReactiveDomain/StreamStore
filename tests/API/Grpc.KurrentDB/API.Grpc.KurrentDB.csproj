@@ -24,6 +24,7 @@
 		<Compile Remove="..\Grpc\idempotency_cold_path.cs" />
 		<Compile Remove="..\Grpc\idempotent_append_lifecycle.cs" />
 		<Compile Remove="..\Grpc\in_process_link_and_marker_probes.cs" />
+		<Compile Remove="..\Grpc\metastream_data_validation.cs" />
 		<Compile Remove="..\Grpc\soft_delete_metastream_diagnostics.cs" />
 		<Compile Remove="..\Grpc\subscription_drains_before_sleep.cs" />
 		<Compile Remove="..\Grpc\throughput_benchmark.cs" />

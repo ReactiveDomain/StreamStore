@@ -36,6 +36,14 @@ partial class Streams {
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
 		using var streamScope = _logger.BeginScope(new { streamName, expectedVersion });
 
+		// Validate before any DB work (covers every entry, including the idempotent-retry re-entry): a rejected
+		// metastream write leaves no partial state.
+		if (IsMetastream(streamName)) {
+			foreach (var (_, _, _, data, _) in events) {
+				ValidateMetastreamEventData(streamName, data);
+			}
+		}
+
 		if (events.Count == 0) {
 			using var emptyCommand = writer.Connection.CreateCommand();
 			var (_, emptyRevision, emptyPosition, emptyState) =

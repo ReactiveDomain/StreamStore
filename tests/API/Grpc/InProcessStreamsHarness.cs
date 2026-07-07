@@ -237,6 +237,29 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			new FakeServerCallContext(CancellationToken.None));
 	}
 
+	// Appends a single raw event with an exact type/content-type/payload, so tests can drive validation paths
+	// (e.g. the metastream JSON-object requirement) with arbitrary bodies the label-based AppendAsync can't send.
+	public async Task<AppendResp> AppendRawAsync(string stream, long expectedVersion, string eventType,
+		string contentType, byte[] data) {
+		var requests = new List<AppendReq> {
+			new() { Options = BuildOptions(stream, expectedVersion) },
+			new AppendReq {
+				ProposedMessage = new AppendReq.Types.ProposedMessage {
+					Id = NextSyntheticId(),
+					Data = ByteString.CopyFrom(data),
+					CustomMetadata = ByteString.Empty,
+					Metadata = {
+						{ Constants.Metadata.Type, eventType },
+						{ Constants.Metadata.ContentType, contentType }
+					}
+				}
+			}
+		};
+
+		return await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+			new FakeServerCallContext(CancellationToken.None));
+	}
+
 	// Writes a $metadata event to the stream's metastream ($$<stream>) setting only $tb, so tests can create an
 	// Active-but-fully-trimmed stream (every event hidden by the visibility floor) and exercise the empty-success
 	// read markers. Goes through the real Append path, so the floor is mirrored onto the streams row as in production.

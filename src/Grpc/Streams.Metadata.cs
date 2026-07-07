@@ -18,10 +18,13 @@ partial class Streams {
 		StreamName.Create(ByteString.CopyFromUtf8(
 			metastream.OriginalName[Constants.Streams.MetastreamPrefix.Length..]));
 
-	// The stream's current metadata = the data of the LATEST metastream event, whatever its type. Besides
-	// $metadata writes, the lifecycle-transition events ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted)
-	// also carry the current metadata JSON as their data, so reading the newest event (no type filter) always
-	// yields the live metadata — and stays consistent with the client, which reads that same newest event.
+	// The stream's current metadata = the data of the LATEST metadata-CARRYING metastream event: $metadata
+	// writes and the lifecycle-transition events ($streamSoftDeleted/$streamUndeleted/$streamHardDeleted),
+	// which carry the current metadata JSON as their data. Other event types a client appends to the
+	// metastream are excluded so a custom event can never become the metadata the lifecycle transitions
+	// carry forward and mirror onto the streams row. (The client's GetStreamMetadata still reads the newest
+	// metastream event verbatim, whatever its type — same as KurrentDB; this filter only protects the
+	// server's own lifecycle carry-forward.)
 	private byte[]? GetLatestMetadataJson(DbCommand command, StreamName streamName) {
 		var metastream = MetastreamOf(streamName);
 		command.Parameters.Clear();
@@ -29,16 +32,42 @@ partial class Streams {
 			"""
 			SELECT m.data
 			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-			WHERE s.id = @id
+			WHERE s.id = @id AND m.type IN (@metadataType, @softDeletedType, @undeletedType, @hardDeletedType)
 			ORDER BY m.stream_version DESC
 			LIMIT 1;
 			""";
 		command.AddWithValue("@id", metastream.HashedName);
+		command.AddWithValue("@metadataType", Constants.EventTypes.StreamMetadata);
+		command.AddWithValue("@softDeletedType", Constants.EventTypes.StreamSoftDeleted);
+		command.AddWithValue("@undeletedType", Constants.EventTypes.StreamUndeleted);
+		command.AddWithValue("@hardDeletedType", Constants.EventTypes.StreamHardDeleted);
 
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
 
 		return result as byte[];
+	}
+
+	// Every write to a $$<stream> metastream must carry a JSON OBJECT body (or nothing — read as "{}", stored
+	// verbatim, matching the lifecycle markers' literal "{}"): the newest metastream event's data is treated as
+	// the stream's current metadata, so any other payload would poison $maxCount/$tb parsing and the lifecycle
+	// carry-forward. Note this also rejects $> link events into metastreams (a "rev@stream" payload is not a
+	// JSON object) — intended: links have no meaning in a metastream.
+	private static void ValidateMetastreamEventData(StreamName metastream, byte[] data) {
+		if (data.Length == 0) {
+			return;
+		}
+
+		try {
+			using var document = JsonDocument.Parse(data);
+			if (document.RootElement.ValueKind == JsonValueKind.Object) {
+				return;
+			}
+		} catch (JsonException) {
+			// fall through to the rejection below
+		}
+
+		throw RpcExceptions.InvalidMetastreamData(metastream.OriginalName);
 	}
 
 	private static long? ReadMetadataLong(byte[]? json, string key) {
@@ -51,8 +80,11 @@ partial class Streams {
 			if (node?[key] is { } value) {
 				return value.GetValue<long>();
 			}
-		} catch (JsonException) {
-			// Treat unparseable metadata as absent.
+		} catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) {
+			// Treat unparseable metadata as absent. Append-time validation now requires a JSON object, but
+			// pre-existing rows may hold anything (InvalidOperationException: non-object root / non-number
+			// value, e.g. JsonNode.Parse("42")["$maxCount"]; FormatException: out-of-range numbers) — a bad
+			// value must degrade to "no floor", never crash the write loop mid-delete/undelete.
 		}
 
 		return null;
