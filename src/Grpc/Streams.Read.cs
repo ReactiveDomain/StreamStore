@@ -270,10 +270,14 @@ partial class Streams {
 	// construction — the columns read here are materialized from that same metadata by MirrorMetadataToStreamRow,
 	// which also applies the matching $-prefixed-stream exemption — and verified by the projection vs direct-read
 	// visibility tests. Any change to one must change the other.
-	private string VisibilityFloorExpr =>
+	private string VisibilityFloorExpr => VisibilityFloorExprFor("ts");
+
+	// Alias-parameterized so the append-time link lookup (ResolveUserLinkTargetPosition, alias "s") applies the
+	// exact same floor as read-time resolution — one source of truth for the SQL floor.
+	private string VisibilityFloorExprFor(string alias) =>
 		_backend == StorageBackend.Postgres
-			? "GREATEST(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)"
-			: "MAX(COALESCE(ts.truncate_before, 0), CASE WHEN ts.max_count > 0 THEN ts.version - ts.max_count + 1 ELSE 0 END)";
+			? $"GREATEST(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)"
+			: $"MAX(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)";
 
 	// Appended to a read query (after m.metadata) when resolveLinks is set: the link's target pointer, the target
 	// stream's client name, the target event columns, and a flag for whether the target is currently visible.

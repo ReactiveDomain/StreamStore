@@ -227,8 +227,9 @@ public static class RpcExceptions {
 		new(new Status(StatusCode.InvalidArgument,
 			$"Malformed $> link payload '{payload}'. Expected '<revision>@<stream>'."));
 
-	// A user-authored $> link whose target event does not exist at append time. StreamStore validates and rejects
-	// dangling links at creation (a deliberate divergence from KurrentDB, which writes links permissively).
+	// A user-authored $> link whose target is not a live, readable event at append time: it does not exist, its
+	// stream is soft-/hard-deleted, or it is already trimmed away by $tb/$maxCount. StreamStore validates and
+	// rejects such links at creation (a deliberate divergence from KurrentDB, which writes links permissively).
 	public static RpcException DanglingLink(string payload) =>
 		new(new Status(StatusCode.InvalidArgument,
 			$"Dangling $> link: target event '{payload}' does not exist."));

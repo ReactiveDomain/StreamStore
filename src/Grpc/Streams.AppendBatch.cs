@@ -135,7 +135,8 @@ partial class Streams {
 				}
 			}
 
-			var plan = BuildAppendBatchPlan(writer, command, streamName, streamIdInternal, revision, position, events);
+			var plan = BuildAppendBatchPlan(writer, command, streamName, streamIdInternal, revision, position, events,
+				undeletingCurrentStream: softDeletedStream);
 
 			if (_backend == StorageBackend.Postgres) {
 				ExecutePostgresAppendBatch(command, plan);
@@ -225,7 +226,8 @@ partial class Streams {
 		long streamIdInternal,
 		long revision,
 		long position,
-		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
+		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events,
+		bool undeletingCurrentStream = false) {
 		var writeCategoryLink = streamName.OriginalName.Contains('-');
 		var categoryByteString = ByteString.CopyFromUtf8($"$ce-{streamName.Category}");
 		var categoryStreamName = StreamName.Create(categoryByteString);
@@ -316,7 +318,8 @@ partial class Streams {
 					// per-row ResolveLink fallback, and reject dangling/malformed links up front. This is a deliberate
 					// divergence from KurrentDB, which writes links permissively and resolves them lazily at read time.
 					var userLinkTarget = eventType == Constants.EventTypes.LinkTo
-						? ResolveUserLinkTargetPosition(writer, command, data, streamName, currentStreamBatchPositions)
+						? ResolveUserLinkTargetPosition(writer, command, data, streamName, currentStreamBatchPositions,
+							undeletingCurrentStream)
 						: (long?)null;
 
 					AddRow(eventIds, streamIds, streamVersions, positions, createdUtcList, contentTypes, types,
@@ -439,7 +442,8 @@ partial class Streams {
 	//   not-yet-emitted later event of the same batch is rejected as dangling — atomic forward self-links are not
 	//   supported (another divergence from KurrentDB); reorder the events so the target precedes the link.
 	private long ResolveUserLinkTargetPosition(PartitionWriter writer, DbCommand command, byte[] linkData,
-		StreamName currentStream, Dictionary<long, long> currentStreamBatchPositions) {
+		StreamName currentStream, Dictionary<long, long> currentStreamBatchPositions,
+		bool acceptSoftDeletedCurrentStream) {
 		var text = Encoding.UTF8.GetString(linkData);
 		if (!TryParseLinkPayload(text, writer.Schema, out var targetRevision, out var targetName)) {
 			throw RpcExceptions.MalformedLinkPayload(text);
@@ -452,21 +456,33 @@ partial class Streams {
 			return inBatchPosition;
 		}
 
-		// Resolve only against an ACTIVE target: a link to a soft- or hard-deleted stream is rejected as dangling
-		// (the target is no longer a live, readable event). A target deleted AFTER the link is written is fine — it
-		// was Active at creation, so resolution succeeded and the link simply reads as unresolved once the target
-		// goes away (governed by the read-time visibility flag, not by this append-time check).
+		// Resolve only against a LIVE, READABLE target: a link to a soft- or hard-deleted stream — or to an event
+		// already trimmed away by $tb/$maxCount (the visibility-floor predicate, shared with read-time resolution) —
+		// is rejected as dangling. A target deleted or truncated AFTER the link is written is fine — it was readable
+		// at creation, so resolution succeeded and the link simply reads as unresolved once the target goes away
+		// (governed by the read-time visibility flag, not by this append-time check).
+		//
+		// One carve-out: when this append is itself un-deleting the current stream (recreate), a link to one of its
+		// own pre-delete events must resolve — the state flips to Active only after plan building, and the very same
+		// commit restores those events. Links to OTHER soft-deleted streams stay rejected.
+		var allowSoftDeletedTarget =
+			acceptSoftDeletedCurrentStream && targetName.HashedName == currentStream.HashedName;
+
 		command.Parameters.Clear();
 		command.CommandText =
-			"""
+			$"""
 			SELECT m.position
 			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
-			WHERE s.id = @linkTargetId AND m.stream_version = @linkTargetVersion AND s.state = @activeState
+			WHERE s.id = @linkTargetId AND m.stream_version = @linkTargetVersion
+			  AND s.state IN (@activeState, @allowedState)
+			  AND m.stream_version >= {VisibilityFloorExprFor("s")}
 			LIMIT 1;
 			""";
 		command.AddWithValue("@linkTargetId", targetName.HashedName);
 		command.AddWithValue("@linkTargetVersion", targetRevision);
 		command.AddWithValue("@activeState", Constants.Streams.StateActive);
+		command.AddWithValue("@allowedState",
+			allowSoftDeletedTarget ? Constants.Streams.StateSoftDeleted : Constants.Streams.StateActive);
 
 		var result = command.ExecuteScalarLogged(_logger);
 		command.Parameters.Clear();
