@@ -661,6 +661,10 @@ partial class Streams {
 				// avoidance); Postgres reuses one connection per catch-up cycle and releases it before
 				// parking, so an idle subscription pins no pooled connection.
 				var cycleConnection = _engine.ReusesSubscriptionCycleConnection ? _readConnectionFactory() : null;
+				if (cycleConnection is not null) {
+					SetSearchPath(cycleConnection, partition);
+				}
+
 				try {
 					var deliveredAny = false;
 					do {

@@ -3,6 +3,7 @@
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
 		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
+		<AssemblyName>ReactiveDomain.StreamStore</AssemblyName>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -10,6 +11,11 @@
 		<PackageId>ReactiveDomain.StreamStore</PackageId>
 		<Description>Core gRPC event store service — shared logic, protos, and the IStorageEngine SPI.</Description>
 	</PropertyGroup>
+
+	<!-- Pack the repo-root README (PackageReadmeFile=README.md is set in Directory.Build.props). -->
+	<ItemGroup>
+		<None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="\" Visible="false" />
+	</ItemGroup>
 
 	<!-- Exclude the backend projects that live under src/ as sibling dirs -->
 	<ItemGroup>
@@ -55,8 +61,8 @@
 
 	<!-- The Streams service and supporting types are internal; expose them to the test project. -->
 	<ItemGroup>
-		<InternalsVisibleTo Include="StreamStore.Sqlite" />
-		<InternalsVisibleTo Include="StreamStore.Postgres" />
+		<InternalsVisibleTo Include="ReactiveDomain.StreamStore.Sqlite" />
+		<InternalsVisibleTo Include="ReactiveDomain.StreamStore.Postgres" />
 		<InternalsVisibleTo Include="API.Grpc.Sqlite" />
 		<InternalsVisibleTo Include="API.Grpc.Postgres" />
 		<InternalsVisibleTo Include="Application.Postgres" />

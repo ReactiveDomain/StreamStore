@@ -3,7 +3,7 @@
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
 		<RootNamespace>ReactiveDomain.StreamStore.Storage</RootNamespace>
-		<AssemblyName>StreamStore.Sqlite</AssemblyName>
+		<AssemblyName>ReactiveDomain.StreamStore.Sqlite</AssemblyName>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -11,6 +11,11 @@
 		<PackageId>ReactiveDomain.StreamStore.Sqlite</PackageId>
 		<Description>SQLite storage engine for ReactiveDomain.StreamStore.</Description>
 	</PropertyGroup>
+
+	<!-- Pack the repo-root README (PackageReadmeFile=README.md is set in Directory.Build.props). -->
+	<ItemGroup>
+		<None Include="$(MSBuildThisFileDirectory)../../README.md" Pack="true" PackagePath="\" Visible="false" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />

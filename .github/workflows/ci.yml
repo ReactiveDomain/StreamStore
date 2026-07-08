@@ -310,8 +310,12 @@ jobs:
 
         run: |
 
-          # Exclude SelectGlobalMaxPositionSql (legitimate startup seed) and comments
-          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs --type cs -v "SelectGlobalMaxPositionSql" -v "//" 2>/dev/null; then
+          # Flag any per-append MAX(position) in the Postgres append path. Exclude the legitimate
+          # startup seed (SelectGlobalMaxPositionSql) and comment lines. grep exits 1 on no match,
+          # which the `if` reads as "gate passed"; a surviving match exits 0 and fails the job.
+          if grep -n "MAX(position)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs \
+               | grep -v "SelectGlobalMaxPositionSql" \
+               | grep -v "//"; then
 
             echo "Append path must not call MAX(position); use _nextPosition on Postgres"
 

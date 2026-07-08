@@ -20,28 +20,29 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: streamstore
+          POSTGRES_PASSWORD: streamstore
           POSTGRES_DB: streamstore_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U streamstore -d streamstore_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
-      STREAMSTORE_PG_ADMIN: "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=streamstore_test"
+      STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
-      - run: dotnet test tests/API/Grpc.Sqlite/API.Grpc.Sqlite.csproj --no-restore
-      - run: dotnet test tests/API/Grpc.Postgres/API.Grpc.Postgres.csproj --no-restore
-      - run: dotnet test tests/Application/Sqlite/Application.Sqlite.csproj --no-restore
-      - run: dotnet test tests/Application/Postgres/Application.Postgres.csproj --no-restore
+      - run: dotnet test tests/API/Grpc.Sqlite/API.Grpc.Sqlite.csproj
+      - run: dotnet test tests/API/Grpc.Postgres/API.Grpc.Postgres.csproj
+      - run: dotnet test tests/API/ReactiveDomain.Postgres/API.ReactiveDomain.Postgres.csproj
+      - run: dotnet test tests/Application/Sqlite/Application.Sqlite.csproj
+      - run: dotnet test tests/Application/Postgres/Application.Postgres.csproj
 
   pack-and-push:
     runs-on: ubuntu-latest
@@ -77,7 +78,9 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            # The workflow only runs on v* tags (never a branch), so is_default_branch is always
+            # false here. Apply latest to stable releases only — tags without a prerelease suffix.
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       - uses: docker/build-push-action@v6
         with:
           context: .

@@ -67,6 +67,39 @@ docker run -p 8080:8080 \
 
 Connect: `esdb://127.0.0.1:8080?tls=false`
 
+### Docker Compose (Postgres consumer)
+
+Run StreamStore against a Postgres instance and reach it from another service on the same Compose
+network by its service name:
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: events
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d events"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  streamstore:
+    image: ghcr.io/reactivedomain/streamstore:<version>
+    environment:
+      STREAMSTORE_PG_CONNECTION: "Host=postgres;Database=events;Username=app;Password=secret"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+```
+
+From another service on this network, connect with `esdb://streamstore:8080?tls=false` (use the
+`streamstore` service name as the host). From the host machine, use `esdb://127.0.0.1:8080?tls=false`.
+
 ## Backends
 
 Storage is chosen via DI extensions provided by the backend packages:
