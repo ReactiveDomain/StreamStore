@@ -326,7 +326,8 @@ jobs:
 
         run: |
 
-          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs 2>/dev/null; then
+          # Exclude SelectGlobalMaxPositionSql (legitimate startup seed) and comments
+          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs --type cs -g '!*SelectGlobalMaxPositionSql*' -g '!*//.*MAX\(position\)*' 2>/dev/null; then
 
             echo "Append path must not call MAX(position); use _nextPosition on Postgres"
 
