@@ -180,7 +180,7 @@ partial class Streams {
 		// re-bump its version). This is the authoritative behaviour — see the
 		// soft_deleting_an_already_soft_deleted_stream_is_idempotent test.
 		if (softDeleted) {
-			var lastPosition = GetLastUsedGlobalPosition(writer, command);
+			var lastPosition = GetLastUsedGlobalPosition(writer);
 			return new DeleteResp {
 				Position = new() { CommitPosition = (ulong)lastPosition, PreparePosition = (ulong)lastPosition }
 			};
@@ -208,7 +208,7 @@ partial class Streams {
 		var currentMeta = GetLatestMetadataJsonOrEmpty(command, streamName);
 		(var position, var metastreamHeader) = WriteMetastreamEvent(writer, command, metastream,
 			Constants.EventTypes.StreamSoftDeleted, Constants.Metadata.ContentTypes.ApplicationJson, currentMeta,
-			GetLastUsedGlobalPosition(writer, command), mirrorMetadata: true, bypassStreamHeaderCache: true);
+			GetLastUsedGlobalPosition(writer), mirrorMetadata: true, bypassStreamHeaderCache: true);
 
 		SetState(command, streamName, Constants.Streams.StateSoftDeleted);
 
