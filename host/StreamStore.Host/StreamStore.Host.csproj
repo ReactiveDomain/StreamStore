@@ -6,11 +6,12 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<RootNamespace>StreamStore.Host</RootNamespace>
 		<InvariantGlobalization>true</InvariantGlobalization>
-		<EnablePreviewFeatures>true</EnablePreviewFeatures>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\..\src\StreamStore.csproj" />
+		<ProjectReference Include="..\..\src\StreamStore.Sqlite\StreamStore.Sqlite.csproj" />
+		<ProjectReference Include="..\..\src\StreamStore.Postgres\StreamStore.Postgres.csproj" />
 	</ItemGroup>
 
 </Project>

@@ -1,5 +1,9 @@
 # Migration plan — database component as an in-repo library in ReactiveDomain.Backend
 
+> **SUPERSEDED (2026-07)** — This plan is replaced by the NuGet package / GHCR distribution model.
+> See [`docs/publishing/plan.md`](docs/publishing/plan.md) for the current approach.
+> Kept here for historical context only.
+
 _Date: 2026-06-16. This is the authoritative plan (it supersedes the earlier, master-based back-port notes)._
 
 ## Why

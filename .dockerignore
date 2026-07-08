@@ -5,6 +5,8 @@
 .vscode
 .cursor
 test-results
+tests/
+tools/
 docs
 *.md
 **/*.user

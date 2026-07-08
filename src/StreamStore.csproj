@@ -5,10 +5,17 @@
 		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
-		<EnablePreviewFeatures>true</EnablePreviewFeatures>
 		<TreatWarningsAsErrors>false</TreatWarningsAsErrors>
 		<IsPackable>true</IsPackable>
+		<PackageId>ReactiveDomain.StreamStore</PackageId>
+		<Description>Core gRPC event store service — shared logic, protos, and the IStorageEngine SPI.</Description>
 	</PropertyGroup>
+
+	<!-- Exclude the backend projects that live under src/ as sibling dirs -->
+	<ItemGroup>
+		<Compile Remove="StreamStore.Sqlite/**" />
+		<Compile Remove="StreamStore.Postgres/**" />
+	</ItemGroup>
 
 	<!-- gRPC server stubs + ASP.NET hosting for the Streams service -->
 	<ItemGroup>
@@ -37,9 +44,6 @@
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
 		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
-		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.3" />
-		<PackageReference Include="Npgsql" Version="10.0.0" />
-		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.2" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -51,8 +55,8 @@
 
 	<!-- The Streams service and supporting types are internal; expose them to the test project. -->
 	<ItemGroup>
-		<InternalsVisibleTo Include="GrpcApiTests" />
-		<InternalsVisibleTo Include="PostgresTests" />
+		<InternalsVisibleTo Include="StreamStore.Sqlite" />
+		<InternalsVisibleTo Include="StreamStore.Postgres" />
 		<InternalsVisibleTo Include="API.Grpc.Sqlite" />
 		<InternalsVisibleTo Include="API.Grpc.Postgres" />
 		<InternalsVisibleTo Include="Application.Postgres" />

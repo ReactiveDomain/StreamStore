@@ -39,7 +39,7 @@ partial class Streams {
 	// Resolves the partition for a request from its header. Postgres-only; public when absent. Throws InvalidArgument
 	// for a malformed identifier.
 	private string ResolvePartition(ServerCallContext context) {
-		if (_backend != StorageBackend.Postgres) {
+		if (!_engine.SupportsPartitions) {
 			return PublicSchema;
 		}
 

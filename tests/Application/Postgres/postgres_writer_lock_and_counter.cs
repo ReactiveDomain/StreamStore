@@ -12,10 +12,10 @@ public class postgres_writer_lock_second_instance {
 		var admin = PostgresAdminConnection.Require();
 		var (connectionString, databaseName) = await PostgresTestDatabase.CreateUniqueAsync(admin);
 		try {
-			using var first = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+			using var first = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(), new SystemClock(),
 				NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>());
 			Assert.Throws<InvalidOperationException>(() =>
-				_ = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+				_ = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(), new SystemClock(),
 					NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>()));
 		} finally {
 			await PostgresTestDatabase.DropAsync(admin, databaseName);
@@ -30,14 +30,14 @@ public class postgres_counter_crash_recovery {
 		var stream = Uuid.NewUuid().ToString();
 		var (connectionString, databaseName) = await PostgresTestDatabase.CreateUniqueAsync(admin);
 		try {
-			using (var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+			using (var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(), new SystemClock(),
 				       NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>())) {
 				var client = await PostgresTestClient.CreateAsync(streams);
 				await client.AppendToStreamAsync(stream, StreamState.Any,
 					[new EventData(Uuid.NewUuid(), "test", "{}"u8.ToArray())]);
 			}
 
-			using (var restarted = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
+			using (var restarted = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(), new SystemClock(),
 				       NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>())) {
 				var client = await PostgresTestClient.CreateAsync(restarted);
 				var events = await client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start, 10)

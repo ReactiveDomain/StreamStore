@@ -36,14 +36,14 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			_adminConnectionString = PostgresAdminConnection.Require();
 			(_connectionString, _databaseName) =
 				PostgresTestDatabase.CreateUniqueAsync(_adminConnectionString).GetAwaiter().GetResult();
-			Streams = new Grpc.Streams(
-				Grpc.StorageOptions.ForPostgres(_connectionString, headerCacheCapacity: headerCacheCapacity),
-				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+			var options = Grpc.StorageOptions.ForPostgres(_connectionString, headerCacheCapacity: headerCacheCapacity);
+			Streams = new Grpc.Streams(options.CreateEngine(), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
+				schemaPrefixes: options.SchemaPrefixes, headerCacheCapacity: options.HeaderCacheCapacity);
 		} else {
 			_file = new FileInfo(Path.GetTempFileName());
-			Streams = new Grpc.Streams(
-				Grpc.StorageOptions.ForSqlite(_file, headerCacheCapacity: headerCacheCapacity),
-				new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+			var options = Grpc.StorageOptions.ForSqlite(_file, headerCacheCapacity: headerCacheCapacity);
+			Streams = new Grpc.Streams(options.CreateEngine(), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
+				headerCacheCapacity: options.HeaderCacheCapacity);
 		}
 	}
 

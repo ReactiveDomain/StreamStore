@@ -1,15 +1,13 @@
 // ReSharper disable once CheckNamespace
 namespace ReactiveDomain.StreamStore.Grpc;
 
+// The read-through stream-header cache entry: id_internal + version + lifecycle state. Internal because only
+// the Streams service and AppendBatchPlan consume it; external consumers never see it.
+internal readonly record struct StreamHeaderCacheEntry(long IdInternal, long Version, int State) {
+	public bool Deleted => State == Constants.Streams.StateHardDeleted;
+}
+
 partial class Streams {
-	// The read-through stream-header cache now lives on each PartitionWriter (one per schema), so a cached
-	// id_internal — which is assigned per schema — can never be served for the wrong partition. These thin helpers
-	// route to the writer's own cache; the single write loop per writer is the only mutator.
-	// State carries the full lifecycle tri-state (Active/SoftDeleted/HardDeleted) so append paths can make
-	// soft-delete decisions from the cached header without a separate state query.
-	private readonly record struct StreamHeaderCacheEntry(long IdInternal, long Version, int State) {
-		public bool Deleted => State == Constants.Streams.StateHardDeleted;
-	}
 
 	private static void PutStreamHeaderCache(PartitionWriter writer, StreamName streamName, long idInternal,
 		long version, int state) =>

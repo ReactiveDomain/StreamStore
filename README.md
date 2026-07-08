@@ -4,16 +4,79 @@ A wire-compatible ESDB event store: the gRPC `Streams` service over an embeddabl
 storage engine, with **two interchangeable backends — SQLite and PostgreSQL** — selected at deploy time.
 Clients talk to it with the standard [`KurrentDB.Client`](https://www.nuget.org/packages/KurrentDB.Client).
 
-> Namespace note: the code still lives under `ReactiveDomain.StreamStore` (it was extracted from
-> ReactiveDomain.Backend). See [`EVALUATION.md`](EVALUATION.md) and [`MIGRATION-PLAN.md`](MIGRATION-PLAN.md).
+Distributed as **NuGet packages** on the ReactiveDomain GitHub Packages feed, and as a **Docker image** on GHCR.
+
+## Packages
+
+| Package | Description |
+|---|---|
+| `ReactiveDomain.StreamStore` | Core — gRPC service, protos, `IStorageEngine` SPI |
+| `ReactiveDomain.StreamStore.Sqlite` | SQLite backend (`SqliteStorageEngine` + DI extension) |
+| `ReactiveDomain.StreamStore.Postgres` | PostgreSQL backend (`PostgresStorageEngine` + DI extension) |
+
+## Consume as NuGet packages
+
+Add the ReactiveDomain GitHub Packages feed to your `nuget.config`:
+
+```xml
+<packageSources>
+  <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  <add key="ReactiveDomain" value="https://nuget.pkg.github.com/ReactiveDomain/index.json" />
+</packageSources>
+<packageSourceCredentials>
+  <ReactiveDomain>
+    <add key="Username" value="USERNAME" />
+    <add key="ClearTextPassword" value="%GITHUB_PACKAGES_TOKEN%" />
+  </ReactiveDomain>
+</packageSourceCredentials>
+<packageSourceMapping>
+  <packageSource key="ReactiveDomain">
+    <package pattern="ReactiveDomain.StreamStore*" />
+  </packageSource>
+</packageSourceMapping>
+```
+
+### Embed in-process (SQLite)
+
+```csharp
+var builder = WebApplication.CreateBuilder();
+builder.WebHost.ConfigureKestrel(k => k.ListenAnyIP(5080, o => o.Protocols = HttpProtocols.Http2));
+builder.Services.AddGrpc();
+builder.Services.AddStreamStoreSqlite(new FileInfo("events.db"));
+
+var app = builder.Build();
+_ = app.Services.GetRequiredService<ReactiveDomain.StreamStore.Grpc.Streams>(); // eager init
+app.MapGrpcService<ReactiveDomain.StreamStore.Grpc.Streams>();
+app.Run();
+// Connect: esdb://127.0.0.1:5080?tls=false
+```
+
+## Run as a container (GHCR)
+
+```bash
+docker pull ghcr.io/reactivedomain/streamstore:<version>
+
+# SQLite
+docker run -p 8080:8080 -v streamstore-data:/data ghcr.io/reactivedomain/streamstore:<version>
+
+# Postgres
+docker run -p 8080:8080 \
+  -e STREAMSTORE_PG_CONNECTION="Host=pg;Database=events;Username=app;Password=secret" \
+  ghcr.io/reactivedomain/streamstore:<version>
+```
+
+Connect: `esdb://127.0.0.1:8080?tls=false`
 
 ## Backends
 
-Storage is chosen via `StorageOptions`:
+Storage is chosen via DI extensions provided by the backend packages:
 
 ```csharp
-new Grpc.Streams(StorageOptions.ForSqlite(new FileInfo("events.db")), clock, logger);
-new Grpc.Streams(StorageOptions.ForPostgres(connectionString),        clock, logger);
+// SQLite (ReactiveDomain.StreamStore.Sqlite)
+builder.Services.AddStreamStoreSqlite(new FileInfo("events.db"));
+
+// Postgres (ReactiveDomain.StreamStore.Postgres)
+builder.Services.AddStreamStorePostgres(connectionString, schemaPrefixes);
 ```
 
 Both implement the same gRPC/ESDB semantics (expected-version, soft/hard delete, `$tb`/`$maxCount`,
@@ -26,7 +89,9 @@ advisory lock); reads use a pooled connection path. See
 
 | Path | What |
 |---|---|
-| `src/` | `StreamStore.csproj` — the library: `Grpc.Streams` service + storage engine |
+| `src/` | `StreamStore.csproj` — Core library: `Grpc.Streams` service + `IStorageEngine` SPI |
+| `src/StreamStore.Sqlite/` | SQLite backend package |
+| `src/StreamStore.Postgres/` | PostgreSQL backend package |
 | `host/StreamStore.Host/` | Minimal runnable gRPC host (Kestrel + h2c) + `Dockerfile` |
 | `tools/Benchmark/` | Standalone gRPC throughput client |
 | `tools/PostgresScaleSeed/` | Postgres scale-seeding tool (for `EXPLAIN` work) |

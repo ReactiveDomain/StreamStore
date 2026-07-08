@@ -326,9 +326,9 @@ jobs:
 
         run: |
 
-          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs 2>/dev/null; then
+          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs 2>/dev/null; then
 
-            echo "Streams.Append.cs must not call MAX(position); use _nextPosition on Postgres"
+            echo "Append path must not call MAX(position); use _nextPosition on Postgres"
 
             exit 1
 

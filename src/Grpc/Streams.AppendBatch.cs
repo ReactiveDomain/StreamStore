@@ -4,8 +4,7 @@ using System.Data.Common;
 using System.Runtime.InteropServices;
 using System.Text;
 using Google.Protobuf;
-using Npgsql;
-using NpgsqlTypes;
+using ReactiveDomain.StreamStore.Storage;
 using ReactiveDomain.StreamStore.Streams;
 using Uuid = KurrentDB.Client.Uuid;
 
@@ -13,24 +12,6 @@ using Uuid = KurrentDB.Client.Uuid;
 namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
-	private sealed class AppendBatchPlan {
-		public required List<byte[]> EventIds { get; init; }
-		public required List<long> StreamIds { get; init; }
-		public required List<long> StreamVersions { get; init; }
-		public required List<long> Positions { get; init; }
-		public required List<string> CreatedUtc { get; init; }
-		public required List<string> ContentTypes { get; init; }
-		public required List<string> Types { get; init; }
-		public required List<byte[]> Data { get; init; }
-		public required List<byte[]> Metadata { get; init; }
-		public required List<long?> LinkTargetPositions { get; init; }
-		public required List<long> UpdateStreamIds { get; init; }
-		public required List<long> UpdateVersions { get; init; }
-		public required List<long> UpdatePositions { get; init; }
-		public required long FinalUserRevision { get; init; }
-		public required long FinalPosition { get; init; }
-		public required Dictionary<string, StreamHeaderCacheEntry> UpdatedHeaders { get; init; }
-	}
 
 	private AppendResp AppendToStreamCore(PartitionWriter writer, StreamName streamName, long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
@@ -138,11 +119,7 @@ partial class Streams {
 			var plan = BuildAppendBatchPlan(writer, command, streamName, streamIdInternal, revision, position, events,
 				undeletingCurrentStream: softDeletedStream);
 
-			if (_backend == StorageBackend.Postgres) {
-				ExecutePostgresAppendBatch(command, plan);
-			} else {
-				ExecuteSqliteAppendBatch(command, plan);
-			}
+			_engine.ExecuteAppendBatch(command, plan, _logger);
 
 			position = plan.FinalPosition;
 			revision = plan.FinalUserRevision;
@@ -510,136 +487,5 @@ partial class Streams {
 		dataList.Add(data);
 		metadataList.Add(metadata);
 		linkTargetPositions.Add(linkTargetPosition);
-	}
-
-	private void ExecutePostgresAppendBatch(DbCommand command, AppendBatchPlan plan) {
-		command.Parameters.Clear();
-		command.CommandText =
-			"""
-			SELECT streamstore_append_batch(
-			    @event_id, @stream_id_internal, @stream_version, @msg_position,
-			    @created_utc, @content_type, @type, @data, @metadata, @link_target_position,
-			    @update_stream_id, @update_version, @update_msg_position);
-			""";
-
-		command.Parameters.Add(new NpgsqlParameter("event_id", NpgsqlDbType.Bytea | NpgsqlDbType.Array) {
-			Value = plan.EventIds.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("stream_id_internal", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.StreamIds.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("stream_version", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.StreamVersions.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("msg_position", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.Positions.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("created_utc", NpgsqlDbType.Text | NpgsqlDbType.Array) {
-			Value = plan.CreatedUtc.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("content_type", NpgsqlDbType.Text | NpgsqlDbType.Array) {
-			Value = plan.ContentTypes.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("type", NpgsqlDbType.Text | NpgsqlDbType.Array) {
-			Value = plan.Types.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("data", NpgsqlDbType.Bytea | NpgsqlDbType.Array) {
-			Value = plan.Data.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("metadata", NpgsqlDbType.Bytea | NpgsqlDbType.Array) {
-			Value = plan.Metadata.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("link_target_position", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.LinkTargetPositions.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("update_stream_id", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.UpdateStreamIds.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("update_version", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.UpdateVersions.ToArray()
-		});
-		command.Parameters.Add(new NpgsqlParameter("update_msg_position", NpgsqlDbType.Bigint | NpgsqlDbType.Array) {
-			Value = plan.UpdatePositions.ToArray()
-		});
-
-		var result = command.ExecuteScalarLogged(_logger);
-		var finalPosition = result switch {
-			long l => l,
-			int i => i,
-			decimal d => (long)d,
-			_ => throw new InvalidOperationException(
-				$"streamstore_append_batch returned unexpected type: {result?.GetType().Name ?? "null"}")
-		};
-		if (finalPosition != plan.FinalPosition) {
-			throw new InvalidOperationException(
-				$"streamstore_append_batch returned unexpected position: {finalPosition}, expected {plan.FinalPosition}.");
-		}
-	}
-
-	// SQLite caps bound parameters per statement (SQLITE_MAX_VARIABLE_NUMBER). At 10 params/row a single
-	// INSERT would overflow for large appends, so the rows are chunked across multiple INSERTs inside the
-	// one append transaction. 500 rows (5000 params) stays well under the limit on any supported SQLite.
-	private const int SqliteInsertRowsPerStatement = 500;
-
-	private void ExecuteSqliteAppendBatch(DbCommand command, AppendBatchPlan plan) {
-		var rowCount = plan.EventIds.Count;
-		if (rowCount == 0) {
-			return;
-		}
-
-		for (var offset = 0; offset < rowCount; offset += SqliteInsertRowsPerStatement) {
-			var chunkRows = Math.Min(SqliteInsertRowsPerStatement, rowCount - offset);
-
-			var values = new StringBuilder();
-			for (var i = 0; i < chunkRows; i++) {
-				if (i > 0) {
-					values.Append(',');
-				}
-
-				values.Append(
-					$"(@eventId{i}, @streamId{i}, @position{i}, @streamVersion{i}, @createdUtc{i}, @contentType{i}, @type{i}, @data{i}, @metadata{i}, @linkTarget{i})");
-			}
-
-			command.Parameters.Clear();
-			command.CommandText =
-				$"""
-				INSERT INTO messages(
-				    event_id, stream_id_internal, [position], stream_version, created_utc, content_type, type, data, metadata, link_target_position
-				)
-				VALUES {values};
-				""";
-
-			for (var i = 0; i < chunkRows; i++) {
-				var row = offset + i;
-				command.AddWithValue($"@eventId{i}", plan.EventIds[row]);
-				command.AddWithValue($"@streamId{i}", plan.StreamIds[row]);
-				command.AddWithValue($"@position{i}", plan.Positions[row]);
-				command.AddWithValue($"@streamVersion{i}", plan.StreamVersions[row]);
-				command.AddWithValue($"@createdUtc{i}", plan.CreatedUtc[row]);
-				command.AddWithValue($"@contentType{i}", plan.ContentTypes[row]);
-				command.AddWithValue($"@type{i}", plan.Types[row]);
-				command.AddWithValue($"@data{i}", plan.Data[row]);
-				command.AddWithValue($"@metadata{i}", plan.Metadata[row]);
-				command.AddWithValue($"@linkTarget{i}", plan.LinkTargetPositions[row]);
-			}
-
-			command.ExecuteNonQueryLogged(_logger);
-		}
-
-		for (var i = 0; i < plan.UpdateStreamIds.Count; i++) {
-			command.Parameters.Clear();
-			command.CommandText =
-				"""
-				UPDATE streams
-				SET version = @version, [position] = @position
-				WHERE id_internal = @id;
-				""";
-			command.AddWithValue("@id", plan.UpdateStreamIds[i]);
-			command.AddWithValue("@version", plan.UpdateVersions[i]);
-			command.AddWithValue("@position", plan.UpdatePositions[i]);
-			command.ExecuteNonQueryLogged(_logger);
-		}
-
-		command.Parameters.Clear();
 	}
 }

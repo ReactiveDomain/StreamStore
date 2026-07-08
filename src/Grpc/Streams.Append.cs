@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text;
 using Grpc.Core;
+using ReactiveDomain.StreamStore.Storage;
 using ReactiveDomain.StreamStore.Streams;
 using Uuid = KurrentDB.Client.Uuid;
 
@@ -233,11 +234,11 @@ partial class Streams {
 	}
 
 	private long CurrentGlobalPosition(PartitionWriter writer, DbCommand command) =>
-		_backend == StorageBackend.Postgres ? writer.NextPosition : ReadGlobalMaxPosition(command);
+		_engine.MaintainsWriterPositionCounter ? writer.NextPosition : ReadGlobalMaxPosition(command);
 
 	private (long id, long version, long position, int state)
 		LoadStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) {
-		var position = _backend == StorageBackend.Postgres
+		var position = _engine.MaintainsWriterPositionCounter
 			? writer.NextPosition
 			: ReadGlobalMaxPosition(command);
 
