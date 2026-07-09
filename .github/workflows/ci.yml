@@ -376,9 +376,10 @@ jobs:
 
       - name: KurrentDB gRPC compatibility tier (external target)
 
-        # Skip the deliberate-divergence tests (they assert StreamStore-only behavior and cannot pass against
-        # real KurrentDB); they still run against StreamStore in the sqlite-/postgres- tiers.
-        run: dotnet test tests/API/Grpc.KurrentDB --filter "KurrentDb!=Divergent" --verbosity normal
+        # The project's default VSTestTestCaseFilter (in API.Grpc.KurrentDB.csproj) already excludes the
+        # deliberate-divergence tests (KurrentDb!=Divergent) plus PrivateServer/etc. Do NOT pass --filter here:
+        # it would override that default and pull in the excluded tests.
+        run: dotnet test tests/API/Grpc.KurrentDB --verbosity normal
 
 
   kurrentdb-reactivedomain-main:
