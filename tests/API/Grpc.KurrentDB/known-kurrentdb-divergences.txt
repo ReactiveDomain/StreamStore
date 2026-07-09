@@ -1,0 +1,47 @@
+# Tests that FAIL against a real KurrentDB server because StreamStore deliberately
+# diverges from KurrentDB's behavior. These same tests PASS against a StreamStore
+# host (see the sqlite-/postgres- tiers) — the divergence is intentional, documented
+# here, and asserted by the kurrentdb-grpc-main CI job.
+#
+# StreamStore's deliberate differences:
+#   - un-delete restores the stream's events instead of hiding them
+#   - custom $> links are validated and rejected at creation time
+#   - $streams / metastreams record every explicit lifecycle transition
+#   - $-prefixed system streams are protected from delete/tombstone
+#
+# The CI job compares the actual failing set against this list on every run:
+#   - a NEW name here that isn't in the list  => a real KurrentDB-compat regression
+#   - a name in this list that no longer fails => behavior converged; remove it here
+# Lines starting with '#' and blank lines are ignored. One test method per line
+# (theory cases collapse to their method). Keep sorted.
+
+ReactiveDomain.StreamStore.custom_link_to_validation.a_rejected_dangling_link_leaves_no_partial_state
+ReactiveDomain.StreamStore.custom_link_to_validation.a_valid_link_can_still_be_written_after_a_rejected_one
+ReactiveDomain.StreamStore.custom_link_to_validation.recreate_append_links_to_its_own_restored_events
+ReactiveDomain.StreamStore.custom_link_to_validation.recreate_append_still_rejects_links_to_other_soft_deleted_streams
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_below_the_max_count_floor
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_to_a_hard_deleted_target
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_to_a_revision_past_the_target_end
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_to_a_soft_deleted_target
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_to_a_stream_that_does_not_exist
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_link_to_a_truncated_away_event
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_malformed_payload_with_a_nonnumeric_revision
+ReactiveDomain.StreamStore.custom_link_to_validation.rejects_a_malformed_payload_with_no_separator
+ReactiveDomain.StreamStore.deleted_stream.appends_multiple_writes_expected_version_any
+ReactiveDomain.StreamStore.deleted_stream.can_be_hard_deleted
+ReactiveDomain.StreamStore.deleted_stream.recreated_on_non_empty_when_metadata_set
+ReactiveDomain.StreamStore.deleted_stream.recreated_preserves_metadata_and_restores_events
+ReactiveDomain.StreamStore.deleted_stream.recreated_restores_events_with_any_expected_version
+ReactiveDomain.StreamStore.deleted_stream.recreated_restores_events_with_expected_version
+ReactiveDomain.StreamStore.stream_lifecycle_state.appending_to_a_soft_deleted_stream_preserves_max_count
+ReactiveDomain.StreamStore.stream_lifecycle_state.backward_read_of_a_fully_trimmed_active_stream_is_empty_success
+ReactiveDomain.StreamStore.stream_lifecycle_state.deleting_a_metadata_stream_directly_is_rejected
+ReactiveDomain.StreamStore.stream_lifecycle_state.deleting_or_tombstoning_a_system_stream_is_rejected
+ReactiveDomain.StreamStore.stream_lifecycle_state.double_soft_delete_is_idempotent_even_with_a_mismatched_expected_version
+ReactiveDomain.StreamStore.stream_lifecycle_state.full_lifecycle_created_softdelete_recreate_truncate_softdelete_harddelete
+ReactiveDomain.StreamStore.stream_lifecycle_state.hard_delete_records_marker_in_readable_but_not_writeable_metastream
+ReactiveDomain.StreamStore.stream_lifecycle_state.metastream_records_explicit_lifecycle_transition_events
+ReactiveDomain.StreamStore.stream_lifecycle_state.soft_delete_preserves_custom_metadata
+ReactiveDomain.StreamStore.stream_lifecycle_state.soft_deleting_an_already_soft_deleted_stream_is_idempotent
+ReactiveDomain.StreamStore.stream_lifecycle_state.truncate_before_max_value_is_truncation_not_deletion
+ReactiveDomain.StreamStore.stream_lifecycle_state.undelete_restores_events_to_the_event_type_projection

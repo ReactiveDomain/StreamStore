@@ -330,10 +330,12 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    # Informational only (non-blocking): StreamStore deliberately diverges from KurrentDB — un-delete restores
-    # events instead of hiding them, custom $> links are validated/rejected at creation, and $streams records every
-    # lifecycle transition. Parity failures here are expected; scan the step output for UNEXPECTED regressions.
-    continue-on-error: true
+    # StreamStore deliberately diverges from KurrentDB (un-delete restores events instead of hiding them, custom
+    # $> links are validated/rejected at creation, $streams records every lifecycle transition, system streams are
+    # delete-protected). Those tests fail against real KurrentDB on purpose. The exact set is tracked in
+    # tests/API/Grpc.KurrentDB/known-kurrentdb-divergences.txt and asserted below: this job is GREEN while the
+    # divergence set is unchanged, and only goes red on an unexpected new failure (a real compatibility regression)
+    # or a divergence that started passing (behavior converged — update the list).
 
     services:
 
@@ -373,9 +375,31 @@ jobs:
 
           dotnet-version: "10.0.x"
 
-      - name: KurrentDB gRPC compatibility tier (external target)
+      - name: KurrentDB gRPC compatibility tier (asserts known divergences)
 
-        run: dotnet test tests/API/Grpc.KurrentDB --verbosity normal
+        run: |
+          # Run the suite against the real KurrentDB service and capture the console output. A test failure
+          # (and pipefail) must NOT abort the step — the divergence assertion below decides pass/fail.
+          dotnet test tests/API/Grpc.KurrentDB --verbosity normal | tee test-output.txt || true
+
+          # Actual failing test methods, normalized: drop the "  Failed " prefix, the trailing "[.. ms]" timing,
+          # and any theory "(args)" so a theory collapses to its method name. Sorted + de-duped.
+          grep -E '^[[:space:]]+Failed ' test-output.txt \
+            | sed -E 's/^[[:space:]]+Failed //; s/ \[[^]]*\]$//; s/\(.*//' \
+            | sort -u > actual-divergences.txt || true
+
+          # Expected divergences (strip comments + blank lines).
+          grep -vE '^[[:space:]]*(#|$)' tests/API/Grpc.KurrentDB/known-kurrentdb-divergences.txt \
+            | sort -u > expected-divergences.txt
+
+          if diff -u expected-divergences.txt actual-divergences.txt; then
+            echo "KurrentDB divergence set unchanged ($(wc -l < expected-divergences.txt) known differences) — compatibility intact."
+          else
+            echo "::error::KurrentDB compatibility set changed. '+' lines are NEW failures (real regressions);"
+            echo "::error::'-' lines are known divergences that now PASS (behavior converged — remove them from"
+            echo "::error::tests/API/Grpc.KurrentDB/known-kurrentdb-divergences.txt)."
+            exit 1
+          fi
 
 
   kurrentdb-reactivedomain-main:
