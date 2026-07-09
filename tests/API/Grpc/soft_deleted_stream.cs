@@ -42,6 +42,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 		yield return [StreamState.NoStream, nameof(StreamState.NoStream)];
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Theory, MemberData(nameof(RecreatingTestCases))]
 	public async Task recreated_restores_events_with_any_expected_version(
 		StreamState expectedState, string name) {
@@ -81,6 +82,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 		Assert.Equal(new StreamPosition(1), metadata.MetastreamRevision);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task recreated_restores_events_with_expected_version() {
 		var stream = _fixture.GetStreamName();
@@ -119,6 +121,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 		Assert.Equal(new StreamPosition(1), metadata.MetastreamRevision);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task recreated_preserves_metadata_and_restores_events() {
 		const int count = 2;
@@ -164,6 +167,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 		Assert.Equal(streamMetadata, metadataResult.Metadata);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task can_be_hard_deleted() {
 		var stream = _fixture.GetStreamName();
@@ -242,6 +246,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 		Assert.IsType<WrongExpectedVersionResult>(wrongExpectedVersionResult);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task appends_multiple_writes_expected_version_any() {
 		var stream = _fixture.GetStreamName();
@@ -312,6 +317,7 @@ public class deleted_stream : IClassFixture<deleted_stream.Fixture> {
 	}
 
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task recreated_on_non_empty_when_metadata_set() {
 		const int count = 2;

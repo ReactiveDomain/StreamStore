@@ -60,6 +60,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(first.EventId, link.Event.EventId);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_to_a_stream_that_does_not_exist() {
 		var linkStream = _fixture.GetStreamName();
@@ -70,6 +71,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_to_a_revision_past_the_target_end() {
 		var source = _fixture.GetStreamName() + "-src";
@@ -82,6 +84,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_malformed_payload_with_no_separator() {
 		var linkStream = _fixture.GetStreamName();
@@ -92,6 +95,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_malformed_payload_with_a_nonnumeric_revision() {
 		var source = _fixture.GetStreamName() + "-src";
@@ -104,6 +108,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task a_rejected_dangling_link_leaves_no_partial_state() {
 		// Trust property: a rejected append must roll back fully — the link stream must not come into existence.
@@ -116,6 +121,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 			.ReadStreamAsync(Direction.Forwards, linkStream, StreamPosition.Start).ToArrayAsync().AsTask());
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task a_valid_link_can_still_be_written_after_a_rejected_one() {
 		// The writer must survive a rejected append (the rollback releases the transaction cleanly) and keep serving.
@@ -133,6 +139,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(source, resolved.Event.EventStreamId);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_to_a_soft_deleted_target() {
 		var source = _fixture.GetStreamName() + "-src";
@@ -146,6 +153,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_to_a_hard_deleted_target() {
 		var source = _fixture.GetStreamName() + "-src";
@@ -177,6 +185,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.NotNull(resolved.OriginalEvent);     // the link event itself is still there
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task recreate_append_links_to_its_own_restored_events() {
 		// Un-delete + link in ONE atomic batch: the recreate append links to a pre-delete event of the very
@@ -197,6 +206,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(stream, link.Event.EventStreamId);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task recreate_append_still_rejects_links_to_other_soft_deleted_streams() {
 		// The recreate carve-out applies only to the stream being un-deleted; a link to a DIFFERENT
@@ -214,6 +224,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_to_a_truncated_away_event() {
 		// The append-time lookup applies the same visibility floor as read-time resolution: an event already
@@ -236,6 +247,7 @@ public class custom_link_to_validation : IClassFixture<custom_link_to_validation
 		Assert.Equal(new StreamPosition(2), resolved.Event.EventNumber);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task rejects_a_link_below_the_max_count_floor() {
 		var source = _fixture.GetStreamName() + "-src";

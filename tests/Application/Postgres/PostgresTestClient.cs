@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Grpc.Core;
 using KurrentDB.Client;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,7 +39,27 @@ internal static class PostgresTestClient {
 			settings.Interceptors = [new PartitionInterceptor(partition)];
 		}
 
-		return new KurrentDBClient(settings);
+		var client = new KurrentDBClient(settings);
+
+		// Warm up the channel before the test's first real call. Otherwise that call eats the cold-start
+		// discovery + capabilities handshake against a just-started host, which flakes as DeadlineExceeded
+		// under CI load. A read of a missing stream is a full server round-trip (mirrors the retry-until-ready
+		// probe the ReactiveDomain.Postgres partition harness uses). Retry only while the transport itself is
+		// not ready; any actual server response (missing stream, invalid partition, …) means the channel is warm.
+		for (var attempt = 1; ; attempt++) {
+			try {
+				await client.ReadStreamAsync(Direction.Forwards, "warmup-probe", StreamPosition.Start, maxCount: 1)
+					.ToArrayAsync();
+				break;
+			} catch (RpcException rpc) when (attempt < 50 &&
+			                                rpc.StatusCode is StatusCode.DeadlineExceeded or StatusCode.Unavailable) {
+				await Task.Delay(100);
+			} catch {
+				break; // the server responded — the channel is ready
+			}
+		}
+
+		return client;
 	}
 
 	private static int GetFreePort() {
