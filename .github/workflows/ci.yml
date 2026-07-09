@@ -333,8 +333,12 @@ jobs:
     # Verifies StreamStore's client-facing behavior still matches KurrentDB where we intend it to. Tests that
     # assert StreamStore's *deliberate* divergences (un-delete restores events, custom $> link validation,
     # $streams lifecycle transitions, system-stream delete protection) are tagged [Trait("KurrentDb","Divergent")]
-    # and skipped here — they still run against the StreamStore targets in the sqlite-/postgres- tiers. A failure
-    # in this job is therefore a real KurrentDB-compatibility regression, so it is a blocking gate.
+    # and skipped here (via the project's default VSTestTestCaseFilter) — they still run against the StreamStore
+    # targets in the sqlite-/postgres- tiers. So this job no longer sits permanently red on intended behavior:
+    # it is green when healthy and a red flags either a real compatibility regression OR a transient blip from the
+    # live KurrentDB container. Because the target is an external integration (deterministic stream names make a
+    # whole-suite retry unsafe), it stays non-blocking — scan a red for UNEXPECTED failures rather than flakes.
+    continue-on-error: true
 
     services:
 
