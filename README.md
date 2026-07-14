@@ -121,6 +121,9 @@ Storage is chosen via DI extensions provided by the backend packages:
 // SQLite (ReactiveDomain.StreamStore.Sqlite)
 builder.Services.AddStreamStoreSqlite(new FileInfo("events.db"));
 
+// SQLite, multi-database: one endpoint serving a directory of {id}.db files (see below)
+builder.Services.AddStreamStoreSqliteMultiDb(new DirectoryInfo("data"));
+
 // Postgres (ReactiveDomain.StreamStore.Postgres)
 builder.Services.AddStreamStorePostgres(connectionString, schemaPrefixes);
 ```
@@ -153,7 +156,8 @@ default; set `STREAMSTORE_PG_CONNECTION` for Postgres.
 |---|---|---|
 | `PORT` | `8080` | listen port |
 | `STREAMSTORE_PG_CONNECTION` | _(unset)_ | if set → Postgres; otherwise SQLite |
-| `DATA_DIR` | `/data` | SQLite database directory |
+| `DATA_DIR` | `/data` | SQLite data directory: one `{id}.db` per database (default `streamstore.db`) |
+| `STREAMSTORE_SQLITE_DBS` | _(unset)_ | comma-separated database ids to provision at startup; others appear on first use |
 | `MAX_APPEND_SIZE` | `16777216` | max append size in bytes (16 MiB) |
 
 ```bash
@@ -173,6 +177,30 @@ Connect a client at `esdb://127.0.0.1:8080?tls=false`.
 > This is a **minimal** host (storage service only — no TLS/auth/cold-storage). A production deployment adds
 > those around it (e.g. ReactiveDomain.Backend's worker host wraps it with Azure blob cold storage + a global
 > lock).
+
+### Multi-database SQLite
+
+On SQLite the host serves **many databases behind the one endpoint**, selected per connection by the
+`streamstore-partition` gRPC header (client side: `PartitionInterceptor`) — the SQLite analog of the Postgres
+schema partitioning, mapping an id to a **dedicated file + engine** instead of a schema:
+
+- Each id is a self-contained store — its own `{id}.db` under `DATA_DIR` with its own `$all`, position
+  sequence, writer, and index links; writes to different ids never serialize against each other.
+- An unknown id is **provisioned on first use**; `STREAMSTORE_SQLITE_DBS` pre-provisions a set at startup.
+- **No header → `streamstore.db`**, byte-for-byte the single-database host behavior.
+- Name semantics match a Postgres schema shard exactly: a leading `{id}.` is stripped going in and re-added
+  going out, so the file stores prefix-free names ("ship the file" hands over a clean store) while clients see
+  their prefixed names — including in stream-name filters and link payloads.
+- Ids follow the partition grammar (`[a-z][a-z0-9_]*`; `public`, `pg_*`, and `streamstore` reserved) and double
+  as the file name.
+
+This is the dev-sidecar shape for multi-context consumers: the app opens one connection per context, stamped
+with the context id, and the host provisions and routes — the same client seam the hosted backend uses.
+
+```csharp
+var settings = KurrentDBClientSettings.Create("esdb://127.0.0.1:8080?tls=false");
+settings.Interceptors = [new PartitionInterceptor("tenant_a")]; // one connection = one database
+```
 
 ## Tests
 

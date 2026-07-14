@@ -39,6 +39,7 @@ jobs:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
       - run: dotnet test tests/API/Grpc.Sqlite/API.Grpc.Sqlite.csproj
+      - run: dotnet test tests/API/Grpc.SqliteMulti/API.Grpc.SqliteMulti.csproj
       - run: dotnet test tests/API/Grpc.Postgres/API.Grpc.Postgres.csproj
       - run: dotnet test tests/API/ReactiveDomain.Postgres/API.ReactiveDomain.Postgres.csproj
       - run: dotnet test tests/Application/Sqlite/Application.Sqlite.csproj

@@ -150,7 +150,7 @@ public class read_all_events_forward : IClassFixture<read_all_events_forward.Fix
 	}
 
 	public class Fixture : ESDBClientFixture {
-		public string StreamName { get; } = $"{nameof(read_all_events_forward)}_{Guid.NewGuid():N}";
+		public string StreamName { get; } = QualifyStreamName($"{nameof(read_all_events_forward)}_{Guid.NewGuid():N}");
 		public EventData[] Events { get; }
 		public Position FirstGlobalPosition { get; private set; }
 		public Position LastGlobalPosition { get; private set; }

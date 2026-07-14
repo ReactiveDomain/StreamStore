@@ -34,6 +34,8 @@ jobs:
 
           dotnet test tests/API/Grpc.Sqlite --verbosity normal
 
+          dotnet test tests/API/Grpc.SqliteMulti --verbosity normal
+
           dotnet test tests/API/ReactiveDomain.Sqlite --verbosity normal
 
           dotnet test tests/Application/Sqlite --verbosity normal
@@ -56,7 +58,11 @@ jobs:
 
       - name: Sqlite private-server tier
 
-        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+        run: |
+
+          dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+
+          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
 
 
 
@@ -76,7 +82,11 @@ jobs:
 
       - name: Sqlite dedicated-database tier
 
-        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
+        run: |
+
+          dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
+
+          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=DedicatedDatabase" --verbosity normal
 
 
 
@@ -96,7 +106,11 @@ jobs:
 
       - name: Sqlite long-running tier (shared host)
 
-        run: dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+        run: |
+
+          dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+
+          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
 
 

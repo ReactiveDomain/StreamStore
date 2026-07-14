@@ -11,17 +11,17 @@ partial class Streams {
 		}
 
 		var tcs = new TaskCompletionSource();
-		await PublicWriter.Enqueue(new WriteMessage.TakeBackup(backupFile, tcs));
+		await DefaultWriter.Enqueue(new WriteMessage.TakeBackup(backupFile, tcs));
 		await tcs.Task;
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		_engine.Backup(PublicWriter.Connection, backupFile, _logger);
+		_engine.Backup(DefaultWriter.Connection, backupFile, _logger);
 	}
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
 		var tcs = new TaskCompletionSource();
-		await PublicWriter.Enqueue(new WriteMessage.StopAcceptingWrites(tcs));
+		await DefaultWriter.Enqueue(new WriteMessage.StopAcceptingWrites(tcs));
 		await tcs.Task;
 	}
 

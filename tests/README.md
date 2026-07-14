@@ -6,12 +6,12 @@ Tests mirror how the product chooses storage at deploy time: each supported `Sto
 
 | Project | Role |
 | --- | --- |
-| `TestSupport/` | Shared hosts (`PostgresSharedGrpcHost`, `SqliteSharedGrpcHost`), `GrpcTestServer`, shared credentials |
+| `TestSupport/` | Shared hosts (`PostgresSharedGrpcHost`, `SqliteSharedGrpcHost`, `SqliteMultiSharedGrpcHost`), `GrpcTestServer`, shared credentials |
 | `API/Grpc/` | Shared gRPC API sources |
-| `API/Grpc.Sqlite` / `Grpc.Postgres` / `Grpc.KurrentDB` | Shell: links `API/Grpc`, sets `StorageTarget` |
+| `API/Grpc.Sqlite` / `Grpc.SqliteMulti` / `Grpc.Postgres` / `Grpc.KurrentDB` | Shell: links `API/Grpc`, sets `StorageTarget`. `Grpc.SqliteMulti` runs the suite against the multi-database host bound to a non-default id: clients stamp the partition header and stream names carry the `{id}.` prefix on the wire |
 | `API/ReactiveDomain/` | Shared ReactiveDomain API sources |
 | `API/ReactiveDomain.Sqlite` / `.Postgres` / `.KurrentDB` | Shell: links RD sources, sets `StorageTarget` |
-| `Application/Sqlite/` | SQLite-only: backup, WAL probes, stop-accepting-writes (isolated DB) |
+| `Application/Sqlite/` | SQLite-only: backup, WAL probes, stop-accepting-writes, multi-database host routing/isolation (isolated DB) |
 | `Application/Postgres/` | Postgres-only: advisory lock, counter, DDL, constraint routing |
 
 ## Shared-host test architecture

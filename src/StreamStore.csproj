@@ -64,6 +64,7 @@
 		<InternalsVisibleTo Include="ReactiveDomain.StreamStore.Sqlite" />
 		<InternalsVisibleTo Include="ReactiveDomain.StreamStore.Postgres" />
 		<InternalsVisibleTo Include="API.Grpc.Sqlite" />
+		<InternalsVisibleTo Include="API.Grpc.SqliteMulti" />
 		<InternalsVisibleTo Include="API.Grpc.Postgres" />
 		<InternalsVisibleTo Include="Application.Postgres" />
 	</ItemGroup>

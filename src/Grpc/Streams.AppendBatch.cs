@@ -35,7 +35,7 @@ partial class Streams {
 			// a soft-deleted stream — returning Success would tell the client its events are stored while the
 			// stream still reads NotFound. Surface the true lifecycle state instead (hard OR soft deleted).
 			if (emptyState != Constants.Streams.StateActive) {
-				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 			}
 
 			// A tombstoned stream's metastream is read-only; mirror the non-empty path's guard so an empty append
@@ -44,7 +44,7 @@ partial class Streams {
 			// after the owner's recreate already committed would be wrong.
 			if (IsMetastream(streamName)
 			    && GetState(emptyCommand, OriginalStreamOf(streamName)) == Constants.Streams.StateHardDeleted) {
-				throw RpcExceptions.StreamDeleted(OriginalStreamOf(streamName).OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(OriginalStreamOf(streamName).OriginalName, writer.Schema));
 			}
 
 			return new AppendResp {
@@ -67,7 +67,7 @@ partial class Streams {
 			var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
 
 			if (state == Constants.Streams.StateHardDeleted) {
-				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 			}
 
 			// The target's own tri-state comes from the (coherent, single-writer) header cache; a metastream's
@@ -80,14 +80,14 @@ partial class Streams {
 			// tombstoned, reject metadata writes to $$<stream> (the metastream row itself is not tombstoned, so it
 			// can still be read for the $streamHardDeleted marker).
 			if (isMetastream && ownerState == Constants.Streams.StateHardDeleted) {
-				throw RpcExceptions.StreamDeleted(ownerStream.OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(ownerStream.OriginalName, writer.Schema));
 			}
 
 			var softDeletedStream = !isMetastream && state == Constants.Streams.StateSoftDeleted;
 			var softDeletedMeta = isMetastream && ownerState == Constants.Streams.StateSoftDeleted;
 
 			if (softDeletedStream && expectedVersion == -4) {
-				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 			}
 
 			bool VersionSatisfied(long currentRevision) =>
@@ -105,7 +105,7 @@ partial class Streams {
 				PutStreamHeaderCache(writer, streamName, streamIdInternal, revision, state);
 
 				if (state == Constants.Streams.StateHardDeleted) {
-					throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+					throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 				}
 
 				softDeletedStream = !isMetastream && state == Constants.Streams.StateSoftDeleted;

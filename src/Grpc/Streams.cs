@@ -50,13 +50,24 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		IReadOnlyList<string>? schemaPrefixes = null,
 		int headerCacheCapacity = 100_000,
 		int maxAppendSize = 16 * 1024 * 1024,
-		int maxEventSize = 1024 * 1024) {
+		int maxEventSize = 1024 * 1024,
+		string? fixedPartition = null) {
 		_logger = logger;
 		_systemClock = systemClock;
 		_maxAppendSize = maxAppendSize;
 		_maxEventSize = maxEventSize;
 		_engine = engine;
 		_headerCacheCapacity = headerCacheCapacity;
+
+		if (fixedPartition is not null) {
+			if (engine.SupportsPartitions) {
+				throw new ArgumentException(
+					"A fixed partition applies only to engines without native partition support; partitioned engines select the schema per request.",
+					nameof(fixedPartition));
+			}
+
+			_fixedPartition = ValidatePartitionIdentifier(fixedPartition);
+		}
 
 		_writeConnectionFactory = schema => engine.CreateWriteConnection(schema);
 		_readConnectionFactory = () => engine.OpenReadConnection();
@@ -68,7 +79,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		}
 
 		// Provision the default writer plus any configured pre-seeds up front; everything else is created on demand.
-		EnsurePartition(PublicSchema);
+		EnsurePartition(DefaultSchema);
 		foreach (var prefix in _schemaPrefixes) {
 			EnsurePartition(prefix);
 		}
@@ -76,7 +87,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		_ = ActivityLoop();
 	}
 
-	private PartitionWriter PublicWriter => _writers[PublicSchema];
+	private PartitionWriter DefaultWriter => _writers[DefaultSchema];
 
 	// Idempotent provisioning entry point used by both reads and writes. Builds the schema's objects and its writer
 	// once; concurrent first-touches of the same new partition race into a single creation.
@@ -192,7 +203,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	public bool HealthCheck() {
-		using var command = PublicWriter.Connection.CreateCommand();
+		using var command = DefaultWriter.Connection.CreateCommand();
 		command.CommandText = "SELECT 1";
 
 		try {
