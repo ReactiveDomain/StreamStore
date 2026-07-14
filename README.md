@@ -1,10 +1,22 @@
 # StreamStore
 
+[![CI](https://github.com/ReactiveDomain/StreamStore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReactiveDomain/StreamStore/actions/workflows/ci.yml)
+[![Release](https://github.com/ReactiveDomain/StreamStore/actions/workflows/release.yml/badge.svg)](https://github.com/ReactiveDomain/StreamStore/actions/workflows/release.yml)
+
 A wire-compatible ESDB event store: the gRPC `Streams` service over an embeddable
 storage engine, with **two interchangeable backends — SQLite and PostgreSQL** — selected at deploy time.
 Clients talk to it with the standard [`KurrentDB.Client`](https://www.nuget.org/packages/KurrentDB.Client).
 
 Distributed as **NuGet packages** on the ReactiveDomain GitHub Packages feed, and as a **Docker image** on GHCR.
+
+## Releases
+
+**Latest: `v0.2.1`** — cut by the [release workflow](.github/workflows/release.yml) on every `v*` tag; the
+`main` [CI badge](https://github.com/ReactiveDomain/StreamStore/actions/workflows/ci.yml) above reflects the
+last run on merge to `main`.
+
+- **NuGet:** `ReactiveDomain.StreamStore`, `.Sqlite`, `.Postgres` on the ReactiveDomain GitHub Packages feed — see [Consume as NuGet packages](#consume-as-nuget-packages).
+- **Docker:** `ghcr.io/reactivedomain/streamstore:0.2.1` (also `:0.2` and `:latest`).
 
 ## Packages
 

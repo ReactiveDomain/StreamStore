@@ -355,7 +355,7 @@ partial class Streams {
 			builder.Append(')');
 		} else {
 			builder.Append(RegexFilterClause(field));
-			parameters.Add(("@regex", filter.Regex.ToString()));
+			parameters.Add(("@regex", filter.Regex.ToString() ?? string.Empty));
 		}
 
 		return (builder.ToString(), parameters.ToArray());
