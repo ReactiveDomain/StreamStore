@@ -62,7 +62,7 @@ jobs:
 
           dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
 
-          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal
+          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=PrivateServer" --verbosity normal --logger "console;verbosity=normal" --blame-hang --blame-hang-timeout 5m
 
 
 
