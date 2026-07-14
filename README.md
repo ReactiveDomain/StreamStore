@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/ReactiveDomain/StreamStore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReactiveDomain/StreamStore/actions/workflows/ci.yml)
 [![Release](https://github.com/ReactiveDomain/StreamStore/actions/workflows/release.yml/badge.svg)](https://github.com/ReactiveDomain/StreamStore/actions/workflows/release.yml)
+[![Packages](https://img.shields.io/badge/packages-v0.2.1-blue)](https://github.com/ReactiveDomain/StreamStore/actions/workflows/release.yml)
 
 A wire-compatible ESDB event store: the gRPC `Streams` service over an embeddable
 storage engine, with **two interchangeable backends — SQLite and PostgreSQL** — selected at deploy time.
