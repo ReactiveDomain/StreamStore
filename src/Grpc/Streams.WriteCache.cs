@@ -34,13 +34,14 @@ partial class Streams {
 	private static void RollbackStreamHeaderCacheScope(PartitionWriter writer) => writer.RollbackCacheScope();
 
 	// Test hooks for the soft-delete metastream + header-cache invariants (soft_delete_metastream_diagnostics).
-	// They run on the default backend, so they inspect the public writer's cache.
+	// They inspect the default writer's cache; the wire name is normalized so they also hold under a fixed partition.
 	internal static string StreamNameHashForTests(string originalName) =>
 		BitConverter.ToString(System.Security.Cryptography.SHA1.HashData(
 			System.Text.Encoding.UTF8.GetBytes(originalName)));
 
 	internal bool TryGetStreamHeaderCacheForTests(string originalName, out long version) {
-		if (PublicWriter.TryGetHeader(StreamNameHashForTests(originalName), out var entry)) {
+		if (DefaultWriter.TryGetHeader(StreamNameHashForTests(NormalizeForStorage(originalName, DefaultSchema)),
+			    out var entry)) {
 			version = entry.Version;
 			return true;
 		}

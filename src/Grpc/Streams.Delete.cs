@@ -72,7 +72,7 @@ partial class Streams {
 			var (streamIdInternal, revision, position, state) = GetOrCreateStreamHeader(writer, command, streamName);
 
 			if (state == Constants.Streams.StateHardDeleted) {
-				throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+				throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 			}
 
 			if (!DeleteVersionSatisfied(expectedVersion, revision)) {
@@ -170,7 +170,7 @@ partial class Streams {
 		var (revision, deleted, _, softDeleted) = GetStreamReadState(command, streamName);
 
 		if (deleted) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, writer.Schema));
 		}
 
 		// Soft-deleting an already soft-deleted stream is idempotent — and this check INTENTIONALLY precedes the

@@ -8,5 +8,6 @@ public static class StorageTarget {
 	// The value below is an arbitrary placeholder.
 	public static StorageBackend Backend => StorageBackend.Sqlite;
 	public static bool UseExternalKurrentDb => true;
+	public static string? Partition => null;
 	public const string Name = "KurrentDB";
 }

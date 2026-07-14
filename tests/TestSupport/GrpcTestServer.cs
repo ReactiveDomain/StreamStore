@@ -8,6 +8,7 @@ using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Storage;
 
 namespace ReactiveDomain.StreamStore.Testing;
 
@@ -22,7 +23,19 @@ public sealed class GrpcTestServer : IAsyncDisposable {
 
 	public IServiceProvider Services => _app.Services;
 
-	public Grpc.Streams Streams => Services.GetRequiredService<Grpc.Streams>();
+	// The Streams instance internals-probing tests inspect. For the multi-database host that is the database the
+	// test client's partition is bound to (the default database when unpartitioned).
+	public Grpc.Streams Streams {
+		get {
+			var options = Services.GetRequiredService<StorageOptions>();
+			if (options.Backend != StorageBackend.SqliteMulti) {
+				return Services.GetRequiredService<Grpc.Streams>();
+			}
+
+			var multi = Services.GetRequiredService<Grpc.MultiDbStreams>();
+			return options.Partition is null ? multi.DefaultDatabase : multi.GetDatabase(options.Partition);
+		}
+	}
 
 	public int BoundPort {
 		get {
@@ -54,6 +67,18 @@ public sealed class GrpcTestServer : IAsyncDisposable {
 				listen.Protocols = HttpProtocols.Http2;
 			}));
 		builder.Services.AddGrpc();
+		builder.Services.AddSingleton(storageOptions);
+
+		if (storageOptions.Backend == StorageBackend.SqliteMulti) {
+			builder.Services.AddStreamStoreSqliteMultiDb(storageOptions.DataDirectory!,
+				headerCacheCapacity: storageOptions.HeaderCacheCapacity,
+				maxAppendSize: maxAppendSize, maxEventSize: maxEventSize);
+
+			var multiApp = builder.Build();
+			multiApp.MapGrpcService<Grpc.MultiDbStreams>();
+			return multiApp;
+		}
+
 		builder.Services.AddSingleton(_ =>
 			new Grpc.Streams(storageOptions.CreateEngine(), new SystemClock(),
 				NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>(),

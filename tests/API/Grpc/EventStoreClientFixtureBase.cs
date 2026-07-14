@@ -17,6 +17,7 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 	private int _port;
 	private string? _targetConnectionString;
 	private string? _isolatedDatabaseFile;
+	private string? _isolatedDataDirectory;
 	private string? _postgresAdminConnectionString;
 	private string? _postgresDatabaseName;
 
@@ -24,10 +25,11 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 		? throw new InvalidOperationException("External KurrentDB target does not host a local GrpcTestServer.")
 		: _ownedTestServer ?? SharedTestServer;
 
-	private GrpcTestServer SharedTestServer =>
-		StorageTarget.Backend == StorageBackend.Postgres
-			? PostgresSharedGrpcHost.Instance.Server
-			: SqliteSharedGrpcHost.Instance.Server;
+	private GrpcTestServer SharedTestServer => StorageTarget.Backend switch {
+		StorageBackend.Postgres => PostgresSharedGrpcHost.Instance.Server,
+		StorageBackend.SqliteMulti => SqliteMultiSharedGrpcHost.Instance.Server,
+		_ => SqliteSharedGrpcHost.Instance.Server
+	};
 
 	protected KurrentDBClientSettings Settings { get; private set; } = null!;
 	public KurrentDBClient Client { get; private set; } = null!;
@@ -56,10 +58,12 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 		MaxAppendSize != DefaultMaxAppendSize ||
 		MaxEventSize != DefaultMaxEventSize;
 
-	protected virtual StorageOptions CreateStorageOptions() =>
-		StorageTarget.Backend == StorageBackend.Postgres
-			? StorageOptions.ForPostgres(PostgresConnectionString!)
-			: StorageOptions.ForSqlite(new FileInfo(_isolatedDatabaseFile!));
+	protected virtual StorageOptions CreateStorageOptions() => StorageTarget.Backend switch {
+		StorageBackend.Postgres => StorageOptions.ForPostgres(PostgresConnectionString!),
+		StorageBackend.SqliteMulti => StorageOptions.ForSqliteMultiDb(
+			new DirectoryInfo(_isolatedDataDirectory!), StorageTarget.Partition),
+		_ => StorageOptions.ForSqlite(new FileInfo(_isolatedDatabaseFile!))
+	};
 
 	protected ESDBClientFixture() {
 		_disposables = new List<IDisposable>();
@@ -103,6 +107,9 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 				var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
 				PostgresConnectionString = shared.ConnectionString;
 				_port = shared.Port;
+			} else if (StorageTarget.Backend == StorageBackend.SqliteMulti) {
+				var shared = await SqliteMultiSharedGrpcHost.EnsureStartedAsync(StorageTarget.Partition!);
+				_port = shared.Port;
 			} else {
 				var shared = await SqliteSharedGrpcHost.EnsureStartedAsync();
 				_port = shared.Port;
@@ -114,6 +121,8 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 					await PostgresTestDatabase.CreateUniqueAsync(_postgresAdminConnectionString);
 				PostgresConnectionString = connectionString;
 				_postgresDatabaseName = databaseName;
+			} else if (StorageTarget.Backend == StorageBackend.SqliteMulti) {
+				_isolatedDataDirectory = Directory.CreateTempSubdirectory("ssmulti_").FullName;
 			} else {
 				_isolatedDatabaseFile = Path.GetTempFileName();
 			}
@@ -139,6 +148,12 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 
 		settings.ConnectivitySettings.MaxDiscoverAttempts = MaxDiscoverAttempts;
 		settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromSeconds(1);
+
+		// Under a partitioned target every connection is bound to the target's id, exactly like a partition-bound
+		// ReactiveDomain connection: one interceptor stamps the `streamstore-partition` header on every call.
+		if (StorageTarget.Partition is { } partition) {
+			settings.Interceptors = [new PartitionInterceptor(partition)];
+		}
 
 		ConfigureSettings(settings);
 
@@ -176,12 +191,34 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 				}
 			}
 		}
+
+		if (_isolatedDataDirectory is { } dataDirectory) {
+			for (var i = 0; i < 5; i++) {
+				try {
+					if (Directory.Exists(dataDirectory)) {
+						Directory.Delete(dataDirectory, recursive: true);
+					}
+
+					break;
+				} catch (IOException) {
+					await Task.Delay(100);
+				} catch (UnauthorizedAccessException) {
+					await Task.Delay(100);
+				}
+			}
+		}
 	}
 
+	// Stream names carry the partition prefix under a partitioned target, mirroring how a partition-bound
+	// ReactiveDomain connection names its streams (`{partition}.{name}` on the wire, prefix-free in storage).
 	public string GetStreamName([CallerMemberName] string? testMethod = null) {
 		var type = GetType();
 
-		return $"{type.DeclaringType?.Name}.{testMethod ?? "unknown"}";
+		return QualifyStreamName($"{type.DeclaringType?.Name}.{testMethod ?? "unknown"}");
 	}
+
+	// For fixtures that construct raw stream names instead of using GetStreamName.
+	public static string QualifyStreamName(string name) =>
+		StorageTarget.Partition is { } partition ? $"{partition}.{name}" : name;
 }
 

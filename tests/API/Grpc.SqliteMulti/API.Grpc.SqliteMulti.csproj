@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
+		<VSTestTestCaseFilter>Category!=LongRunning&amp;Category!=PrivateServer&amp;Category!=DedicatedDatabase&amp;Category!=Benchmark</VSTestTestCaseFilter>
+	</PropertyGroup>
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+	<ItemGroup>
+		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
+		<PackageReference Include="MartinCostello.Logging.XUnit" Version="0.7.1" />
+		<PackageReference Include="Polly" Version="8.6.6" />
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
+		<PackageReference Include="xunit" Version="2.9.3" />
+		<PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+		<PackageReference Include="coverlet.collector" Version="10.0.0" />
+	</ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\..\TestSupport\TestSupport.csproj" />
+		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
+		<Compile Include="..\Grpc\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
+	</ItemGroup>
+	<ItemGroup>
+		<Using Include="Xunit" />
+		<Using Include="Xunit.Abstractions" />
+		<Using Include="Microsoft.AspNetCore.Builder" />
+		<Using Include="Microsoft.AspNetCore.Hosting" />
+		<Using Include="Microsoft.AspNetCore.Http" />
+		<Using Include="Microsoft.Extensions.DependencyInjection" />
+		<Using Include="Microsoft.Extensions.Hosting" />
+		<Using Include="Microsoft.Extensions.Logging" />
+	</ItemGroup>
+</Project>

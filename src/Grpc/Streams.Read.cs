@@ -57,10 +57,13 @@ partial class Streams {
 		}
 	}
 
-	private static IEventFilter ConvertToEventFilter(FilterOptions filter) => filter.FilterCase switch {
+	// Stream-name filter terms arrive in client (prefixed) names and are normalized to the stored (prefix-free) form
+	// the SQL matches against — see NormalizeRegexFilter. Event-type filters carry no partition prefix.
+	private static IEventFilter ConvertToEventFilter(FilterOptions filter, string partition) => filter.FilterCase switch {
 		FilterOptions.FilterOneofCase.StreamIdentifier => string.IsNullOrEmpty(filter.StreamIdentifier.Regex)
-			? StreamFilter.Prefix(filter.StreamIdentifier.Prefix.ToArray())
-			: StreamFilter.RegularExpression(filter.StreamIdentifier.Regex),
+			? StreamFilter.Prefix(filter.StreamIdentifier.Prefix
+				.Select(prefix => NormalizeForStorage(prefix, partition)).ToArray())
+			: StreamFilter.RegularExpression(NormalizeRegexFilter(filter.StreamIdentifier.Regex, partition)),
 		FilterOptions.FilterOneofCase.EventType => string.IsNullOrEmpty(filter.EventType.Regex)
 			? EventTypeFilter.Prefix(filter.EventType.Prefix.ToArray())
 			: EventTypeFilter.RegularExpression(filter.EventType.Regex),
@@ -89,7 +92,7 @@ partial class Streams {
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
 				}, (long)options.Count, compatibility, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 				partition, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadStreamBackwards(
 				command!,
@@ -99,7 +102,7 @@ partial class Streams {
 					RevisionOptionOneofCase.Revision => (long)options.Stream.Revision,
 					_ => 0
 				}, (long)options.Count, compatibility, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 				partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Forwards) => ReadAllForwards(
 				command!,
@@ -108,7 +111,7 @@ partial class Streams {
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
 				}, (long)options.Count, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 				partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Count, ReadDirection.Backwards) => ReadAllBackwards(
 				command!,
@@ -117,7 +120,7 @@ partial class Streams {
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition,
 					_ => 0
 				}, (long)options.Count, resolveLinks,
-				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 				partition, ct),
 			(StreamOptionOneofCase.Stream, CountOptionOneofCase.Subscription, ReadDirection.Forwards) =>
 				SubscribeToStream(options.Stream.StreamIdentifier,
@@ -126,14 +129,14 @@ partial class Streams {
 						RevisionOptionOneofCase.Revision => (long)options.Stream.Revision + 1,
 						_ => 0
 					}, resolveLinks,
-					filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+					filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 					partition, ct),
 			(StreamOptionOneofCase.All, CountOptionOneofCase.Subscription, ReadDirection.Forwards) => SubscribeToAll(
 				options.All.AllOptionCase switch {
 					AllOptionOneofCase.End => -1,
 					AllOptionOneofCase.Position => (long)options.All.Position.CommitPosition + 1,
 					_ => 0
-				}, resolveLinks, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter) : null,
+				}, resolveLinks, filterOptionsCase == FilterOptionOneofCase.Filter ? ConvertToEventFilter(options.Filter, partition) : null,
 				filterOptionsCase == FilterOptionOneofCase.Filter ? options.Filter.CheckpointIntervalMultiplier : 0,
 				partition, ct),
 			_ => throw RpcExceptions.InvalidCombination((streamOptionsCase, countOptionsCase, readDirection,
@@ -385,7 +388,7 @@ partial class Streams {
 
 		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
 		if (deleted) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, partition));
 		}
 
 		// Soft-deleted streams read as NotFound regardless of whether their (still physically present) events
@@ -444,6 +447,9 @@ partial class Streams {
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
+			if (re.eventType == Constants.EventTypes.LinkTo) {
+				re.data = DenormalizeLinkData(re.data, partition);
+			}
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
 				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
@@ -475,7 +481,7 @@ partial class Streams {
 
 		var (lastVersion, deleted, minVisible, softDeleted) = GetStreamReadState(command, streamName);
 		if (deleted) {
-			throw RpcExceptions.StreamDeleted(streamName.OriginalName);
+			throw RpcExceptions.StreamDeleted(DenormalizeForClient(streamName.OriginalName, partition));
 		}
 
 		if (softDeleted) {
@@ -521,6 +527,9 @@ partial class Streams {
 
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			var re = ReadRecordedEvent(reader, streamIdentifier, 0);
+			if (re.eventType == Constants.EventTypes.LinkTo) {
+				re.data = DenormalizeLinkData(re.data, partition);
+			}
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
 				? ResolveLinkRow(reader, 8, re, partition, resolveCommand!)
@@ -569,6 +578,9 @@ partial class Streams {
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			var re = ReadRecordedEvent(reader,
 				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
+			if (re.eventType == Constants.EventTypes.LinkTo) {
+				re.data = DenormalizeLinkData(re.data, partition);
+			}
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
 				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)
@@ -613,6 +625,9 @@ partial class Streams {
 		while (reader.Read() && !ct.IsCancellationRequested) {
 			var re = ReadRecordedEvent(reader,
 				new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(DenormalizeForClient(reader.GetString(0), partition)) }, 1);
+			if (re.eventType == Constants.EventTypes.LinkTo) {
+				re.data = DenormalizeLinkData(re.data, partition);
+			}
 
 			yield return resolveLinks && re.eventType == Constants.EventTypes.LinkTo
 				? ResolveLinkRow(reader, 9, re, partition, resolveCommand!)

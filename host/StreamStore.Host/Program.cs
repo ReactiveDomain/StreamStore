@@ -2,9 +2,12 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using ReactiveDomain.StreamStore.Grpc;
 using ReactiveDomain.StreamStore.Storage;
 
-// Minimal runnable StreamStore gRPC host: Kestrel + plaintext HTTP/2 (h2c) + Grpc.Streams over the
+// Minimal runnable StreamStore gRPC host: Kestrel + plaintext HTTP/2 (h2c) + the storage service over the
 // configured backend. Built so the storage engine can be benchmarked over a real network hop (in a
 // container), matching the deployed topology. No TLS/auth/cold-storage — just the storage service.
+//
+// SQLite serves multi-database mode: DATA_DIR holds one {id}.db per `streamstore-partition` header value,
+// provisioned on first use; no header -> streamstore.db, identical to the previous single-database host.
 //
 // Env:
 //   PORT                       listen port (default 8080)
@@ -12,6 +15,8 @@ using ReactiveDomain.StreamStore.Storage;
 //   STREAMSTORE_PG_SCHEMAS     comma-separated ReactiveDomain prefixes to map to dedicated schemas (Postgres
 //                              partitioning). Empty/unset -> everything in the default `public` schema.
 //   DATA_DIR                   SQLite data directory (default /data)
+//   STREAMSTORE_SQLITE_DBS     comma-separated database ids to provision at startup (SQLite multi-database
+//                              pre-seed, the parallel of STREAMSTORE_PG_SCHEMAS). Others appear on first use.
 //   MAX_APPEND_SIZE            max append bytes (default 16 MiB, the product default)
 
 var builder = WebApplication.CreateBuilder(args);
@@ -27,16 +32,18 @@ var maxAppend = int.Parse(Environment.GetEnvironmentVariable("MAX_APPEND_SIZE")
                           ?? (16 * 1024 * 1024).ToString());
 
 var pg = Environment.GetEnvironmentVariable("STREAMSTORE_PG_CONNECTION");
+var usePostgres = !string.IsNullOrWhiteSpace(pg);
 string backendName;
-if (!string.IsNullOrWhiteSpace(pg)) {
+if (usePostgres) {
 	var schemaPrefixes = (Environment.GetEnvironmentVariable("STREAMSTORE_PG_SCHEMAS") ?? "")
 		.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-	builder.Services.AddStreamStorePostgres(pg, schemaPrefixes, maxAppendSize: maxAppend);
+	builder.Services.AddStreamStorePostgres(pg!, schemaPrefixes, maxAppendSize: maxAppend);
 	backendName = "Postgres";
 } else {
 	var dataDir = Environment.GetEnvironmentVariable("DATA_DIR") ?? "/data";
-	Directory.CreateDirectory(dataDir);
-	builder.Services.AddStreamStoreSqlite(new FileInfo(Path.Combine(dataDir, "streamstore.db")),
+	var preProvision = (Environment.GetEnvironmentVariable("STREAMSTORE_SQLITE_DBS") ?? "")
+		.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+	builder.Services.AddStreamStoreSqliteMultiDb(new DirectoryInfo(dataDir), preProvision,
 		maxAppendSize: maxAppend);
 	backendName = "Sqlite";
 }
@@ -44,9 +51,13 @@ if (!string.IsNullOrWhiteSpace(pg)) {
 var app = builder.Build();
 
 // Construct eagerly so the write loop / advisory lock are ready before the first request.
-_ = app.Services.GetRequiredService<ReactiveDomain.StreamStore.Grpc.Streams>();
-
-app.MapGrpcService<ReactiveDomain.StreamStore.Grpc.Streams>();
+if (usePostgres) {
+	_ = app.Services.GetRequiredService<ReactiveDomain.StreamStore.Grpc.Streams>();
+	app.MapGrpcService<ReactiveDomain.StreamStore.Grpc.Streams>();
+} else {
+	_ = app.Services.GetRequiredService<ReactiveDomain.StreamStore.Grpc.MultiDbStreams>();
+	app.MapGrpcService<ReactiveDomain.StreamStore.Grpc.MultiDbStreams>();
+}
 app.MapGet("/", () => $"StreamStore host, backend={backendName}");
 
 Console.Error.WriteLine($"StreamStore host listening on :{port}, backend={backendName}, maxAppend={maxAppend}");
