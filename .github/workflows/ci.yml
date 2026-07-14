@@ -123,13 +123,9 @@ jobs:
           - 5432:5432
 
         options: >-
-
           --health-cmd "pg_isready -U streamstore -d streamstore_test"
-
           --health-interval 10s
-
           --health-timeout 5s
-
           --health-retries 5
 
     env:
@@ -181,13 +177,9 @@ jobs:
           - 5432:5432
 
         options: >-
-
           --health-cmd "pg_isready -U streamstore -d streamstore_test"
-
           --health-interval 10s
-
           --health-timeout 5s
-
           --health-retries 5
 
     env:
@@ -233,13 +225,9 @@ jobs:
           - 5432:5432
 
         options: >-
-
           --health-cmd "pg_isready -U streamstore -d streamstore_test"
-
           --health-interval 10s
-
           --health-timeout 5s
-
           --health-retries 5
 
     env:
@@ -285,13 +273,9 @@ jobs:
           - 5432:5432
 
         options: >-
-
           --health-cmd "pg_isready -U streamstore -d streamstore_test"
-
           --health-interval 10s
-
           --health-timeout 5s
-
           --health-retries 5
 
     env:
@@ -326,9 +310,14 @@ jobs:
 
         run: |
 
-          if rg "MAX\(position\)" src/Grpc/Streams.Append.cs 2>/dev/null; then
+          # Flag any per-append MAX(position) in the Postgres append path. Exclude the legitimate
+          # startup seed (SelectGlobalMaxPositionSql) and comment lines. grep exits 1 on no match,
+          # which the `if` reads as "gate passed"; a surviving match exits 0 and fails the job.
+          if grep -n "MAX(position)" src/Grpc/Streams.Append.cs src/StreamStore.Postgres/PostgresStorageEngine.cs \
+               | grep -v "SelectGlobalMaxPositionSql" \
+               | grep -v "//"; then
 
-            echo "Streams.Append.cs must not call MAX(position); use _nextPosition on Postgres"
+            echo "Append path must not call MAX(position); use _nextPosition on Postgres"
 
             exit 1
 
@@ -341,9 +330,14 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    # Informational only (non-blocking): StreamStore deliberately diverges from KurrentDB — un-delete restores
-    # events instead of hiding them, custom $> links are validated/rejected at creation, and $streams records every
-    # lifecycle transition. Parity failures here are expected; scan the step output for UNEXPECTED regressions.
+    # Verifies StreamStore's client-facing behavior still matches KurrentDB where we intend it to. Tests that
+    # assert StreamStore's *deliberate* divergences (un-delete restores events, custom $> link validation,
+    # $streams lifecycle transitions, system-stream delete protection) are tagged [Trait("KurrentDb","Divergent")]
+    # and skipped here (via the project's default VSTestTestCaseFilter) — they still run against the StreamStore
+    # targets in the sqlite-/postgres- tiers. So this job no longer sits permanently red on intended behavior:
+    # it is green when healthy and a red flags either a real compatibility regression OR a transient blip from the
+    # live KurrentDB container. Because the target is an external integration (deterministic stream names make a
+    # whole-suite retry unsafe), it stays non-blocking — scan a red for UNEXPECTED failures rather than flakes.
     continue-on-error: true
 
     services:
@@ -386,6 +380,9 @@ jobs:
 
       - name: KurrentDB gRPC compatibility tier (external target)
 
+        # The project's default VSTestTestCaseFilter (in API.Grpc.KurrentDB.csproj) already excludes the
+        # deliberate-divergence tests (KurrentDb!=Divergent) plus PrivateServer/etc. Do NOT pass --filter here:
+        # it would override that default and pull in the excluded tests.
         run: dotnet test tests/API/Grpc.KurrentDB --verbosity normal
 
 

@@ -55,8 +55,10 @@ public sealed class GrpcTestServer : IAsyncDisposable {
 			}));
 		builder.Services.AddGrpc();
 		builder.Services.AddSingleton(_ =>
-			new Grpc.Streams(storageOptions, new SystemClock(),
+			new Grpc.Streams(storageOptions.CreateEngine(), new SystemClock(),
 				NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>(),
+				schemaPrefixes: storageOptions.SchemaPrefixes,
+				headerCacheCapacity: storageOptions.HeaderCacheCapacity,
 				maxAppendSize: maxAppendSize, maxEventSize: maxEventSize));
 
 		var app = builder.Build();

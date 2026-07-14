@@ -69,6 +69,32 @@ partial class Streams {
 		throw RpcExceptions.InvalidMetastreamData(metastream.OriginalName);
 	}
 
+	// Cheap subscription tail probe: a single query answering whether a woken stream subscription has any
+	// reason to run a full catch-up cycle. Returns true if the stream has events at/after `start` (new data to
+	// deliver) or is deleted (so ReadStreamForwards must run to surface the deletion). Returning false lets
+	// the subscription skip the full visibility preamble plus the main scan on the common empty-wake case
+	// under bursty writes.
+	private bool ShouldPollStream(DbCommand command, StreamName streamName, long start) {
+		command.Parameters.Clear();
+		command.CommandText = "SELECT version, state FROM streams WHERE id = @id;";
+		command.AddWithValue("@id", streamName.HashedName);
+		using var reader = command.ExecuteReaderLogged(_logger);
+		try {
+			if (!reader.Read()) {
+				return false;
+			}
+
+			var version = reader.GetInt64(0);
+			var state = ToInt(reader.GetValue(1));
+			var deleted = state == Constants.Streams.StateHardDeleted ||
+			               state == Constants.Streams.StateSoftDeleted;
+			return deleted || version >= start;
+		} finally {
+			reader.Close();
+			command.Parameters.Clear();
+		}
+	}
+
 	private static long? ReadMetadataLong(byte[]? json, string key) {
 		if (json is null || json.Length == 0) {
 			return null;

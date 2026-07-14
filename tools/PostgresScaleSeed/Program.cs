@@ -2,6 +2,7 @@ using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using ReactiveDomain.StreamStore.Grpc;
+using ReactiveDomain.StreamStore.Storage;
 
 if (args.Length < 2 || args[0] != "--connection") {
 	Console.Error.WriteLine("Usage: PostgresScaleSeed --connection <conn> [--rows N]");
@@ -16,8 +17,8 @@ for (var i = 2; i < args.Length - 1; i++) {
 	}
 }
 
-using var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString), new SystemClock(),
-	NullLoggerFactory.Instance.CreateLogger<Grpc.Streams>());
+using var streams = new ReactiveDomain.StreamStore.Grpc.Streams(new PostgresStorageEngine(connectionString), new SystemClock(),
+	NullLoggerFactory.Instance.CreateLogger<ReactiveDomain.StreamStore.Grpc.Streams>());
 
 await using var connection = new NpgsqlConnection(connectionString);
 await connection.OpenAsync();
@@ -36,7 +37,8 @@ var written = 0L;
 while (written < rowCount) {
 	var take = Math.Min(batch, rowCount - (int)written);
 	var events = Enumerable.Range(0, take).Select(i =>
-		new KurrentDB.Client.EventData(KurrentDB.Client.Uuid.NewUuid(), "scale", $"{{\"n\":{written + i}}}"u8.ToArray())).ToArray();
+		new KurrentDB.Client.EventData(KurrentDB.Client.Uuid.NewUuid(), "scale",
+			System.Text.Encoding.UTF8.GetBytes($"{{\"n\":{written + i}}}"))).ToArray();
 
 	using var client = await CreateClient(connectionString, streams);
 	await client.AppendToStreamAsync(stream, KurrentDB.Client.StreamState.Any, events);
@@ -49,7 +51,7 @@ while (written < rowCount) {
 Console.WriteLine($"Done. Seeded {written} events.");
 return 0;
 
-static async Task<KurrentDB.Client.KurrentDBClient> CreateClient(string connectionString, Grpc.Streams streams) {
+static async Task<KurrentDB.Client.KurrentDBClient> CreateClient(string connectionString, ReactiveDomain.StreamStore.Grpc.Streams streams) {
 	var port = GetFreePort();
 	var builder = WebApplication.CreateBuilder();
 	builder.Logging.ClearProviders();
@@ -60,7 +62,7 @@ static async Task<KurrentDB.Client.KurrentDBClient> CreateClient(string connecti
 	builder.Services.AddGrpc();
 	builder.Services.AddSingleton(streams);
 	var app = builder.Build();
-	app.MapGrpcService<Grpc.Streams>();
+	app.MapGrpcService<ReactiveDomain.StreamStore.Grpc.Streams>();
 	await app.StartAsync();
 	return new KurrentDB.Client.KurrentDBClient(KurrentDB.Client.KurrentDBClientSettings.Create(
 		$"esdb://localhost:{port}/?tlsVerifyCert=false"));

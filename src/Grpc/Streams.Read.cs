@@ -274,10 +274,7 @@ partial class Streams {
 
 	// Alias-parameterized so the append-time link lookup (ResolveUserLinkTargetPosition, alias "s") applies the
 	// exact same floor as read-time resolution — one source of truth for the SQL floor.
-	private string VisibilityFloorExprFor(string alias) =>
-		_backend == StorageBackend.Postgres
-			? $"GREATEST(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)"
-			: $"MAX(COALESCE({alias}.truncate_before, 0), CASE WHEN {alias}.max_count > 0 THEN {alias}.version - {alias}.max_count + 1 ELSE 0 END)";
+	private string VisibilityFloorExprFor(string alias) => _engine.VisibilityFloorExprFor(alias);
 
 	// Appended to a read query (after m.metadata) when resolveLinks is set: the link's target pointer, the target
 	// stream's client name, the target event columns, and a flag for whether the target is currently visible.
@@ -638,8 +635,8 @@ partial class Streams {
 		subscriptions.TryAdd(subscriptionId, semaphore);
 
 		try {
+			var lookupName = NormalizeRequestStream(streamIdentifier, partition);
 			if (start == -1) {
-				var lookupName = NormalizeRequestStream(streamIdentifier, partition);
 				using var connection = _readConnectionFactory();
 				SetSearchPath(connection, partition);
 				using var command = connection.CreateCommand();
@@ -663,34 +660,45 @@ partial class Streams {
 				// Per-cycle read connection. SQLite opens a fresh connection per pass (WAL snapshot
 				// avoidance); Postgres reuses one connection per catch-up cycle and releases it before
 				// parking, so an idle subscription pins no pooled connection.
-				var cycleConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
+				var cycleConnection = _engine.ReusesSubscriptionCycleConnection ? _readConnectionFactory() : null;
+				if (cycleConnection is not null) {
+					SetSearchPath(cycleConnection, partition);
+				}
+
 				try {
 					var deliveredAny = false;
 					do {
 						deliveredAny = false;
-						if (_backend == StorageBackend.Sqlite) {
+						if (!_engine.ReusesSubscriptionCycleConnection) {
 							using var connection = _readConnectionFactory();
 							using var command = connection.CreateCommand();
-							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-											   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
-								if (ct.IsCancellationRequested) {
-									yield break;
-								}
+							SetSearchPath(connection, partition);
+							// Skip the visibility preamble + main scan when the woken stream has no events
+							// at/after `start` and is not deleted (the common empty-wake case).
+							if (ShouldPollStream(command, lookupName, start)) {
+								await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
+												   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
+									if (ct.IsCancellationRequested) {
+										yield break;
+									}
 
-								if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
-									yield return readResp;
+									if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
+										yield return readResp;
+									}
 								}
 							}
 						} else {
 							using var command = cycleConnection!.CreateCommand();
-							await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
-											   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
-								if (ct.IsCancellationRequested) {
-									yield break;
-								}
+							if (ShouldPollStream(command, lookupName, start)) {
+								await foreach (var readResp in ReadStreamForwards(command, streamIdentifier, start,
+												   long.MaxValue, 0, resolveLinks, filter, partition, ct)) {
+									if (ct.IsCancellationRequested) {
+										yield break;
+									}
 
-								if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
-									yield return readResp;
+									if (TryAdvanceSubscriptionStream(ref deliveredAny, ref start, readResp)) {
+										yield return readResp;
+									}
 								}
 							}
 						}
@@ -773,12 +781,12 @@ partial class Streams {
 				// Per-cycle read connection. SQLite opens a fresh connection per pass (WAL snapshot
 				// avoidance); Postgres reuses one connection per catch-up cycle and releases it before
 				// parking, so an idle subscription pins no pooled connection.
-				var cycleConnection = _backend == StorageBackend.Postgres ? _readConnectionFactory() : null;
+				var cycleConnection = _engine.ReusesSubscriptionCycleConnection ? _readConnectionFactory() : null;
 				try {
 					var deliveredAny = false;
 					do {
 						deliveredAny = false;
-						if (_backend == StorageBackend.Sqlite) {
+						if (!_engine.ReusesSubscriptionCycleConnection) {
 							using var connection = _readConnectionFactory();
 							using var command = connection.CreateCommand();
 							await foreach (var readResp in ReadAllForwards(command, start, long.MaxValue, resolveLinks,

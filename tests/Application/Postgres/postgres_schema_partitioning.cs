@@ -194,7 +194,7 @@ public class postgres_schema_partitioning {
 		var (connectionString, databaseName) = await PostgresTestDatabase.CreateUniqueAsync(admin);
 		var wire = Aggregate("tenanta.order");
 		try {
-			using (var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString),
+			using (var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(),
 				       new Microsoft.Extensions.Internal.SystemClock(),
 				       Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance
 					       .CreateLogger<Grpc.Streams>())) {
@@ -202,7 +202,7 @@ public class postgres_schema_partitioning {
 				await client.AppendToStreamAsync(wire, StreamState.Any, [Event()]);
 			}
 
-			using (var restarted = new Grpc.Streams(StorageOptions.ForPostgres(connectionString),
+			using (var restarted = new Grpc.Streams(StorageOptions.ForPostgres(connectionString).CreateEngine(),
 				       new Microsoft.Extensions.Internal.SystemClock(),
 				       Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance
 					       .CreateLogger<Grpc.Streams>())) {

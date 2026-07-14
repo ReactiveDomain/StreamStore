@@ -1,11 +1,9 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
-using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using KurrentDB.Client;
-using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
-using Npgsql;
+using ReactiveDomain.StreamStore.Storage;
 using ReactiveDomain.StreamStore.Streams;
 
 // ReSharper disable once CheckNamespace
@@ -16,7 +14,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	private const string CategoryNamespace = "B1F3E8C7-9F2B-4C1A-9C0B-5D2E6F8A9C3D";
 	private const string StreamsIndexNamespace = "C2E4F1A8-3B6D-4E2F-A1C9-7D8E0F2A4B6C";
 
-	private readonly StorageBackend _backend;
+	private readonly IStorageEngine _engine;
 	private readonly int _headerCacheCapacity;
 	private readonly ILogger<Streams> _logger;
 	private readonly ISystemClock _systemClock;
@@ -48,61 +46,25 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		FullMode = BoundedChannelFullMode.DropNewest
 	});
 
-	public Streams(FileInfo databaseFile, ISystemClock systemClock, ILogger<Streams> logger,
-		int maxAppendSize = 16 * 1024 * 1024,
-		int maxEventSize = 1024 * 1024)
-		: this(StorageOptions.ForSqlite(databaseFile), systemClock, logger, maxAppendSize, maxEventSize) {
-	}
-
-	public Streams(StorageOptions storage, ISystemClock systemClock, ILogger<Streams> logger,
+	public Streams(IStorageEngine engine, ISystemClock systemClock, ILogger<Streams> logger,
+		IReadOnlyList<string>? schemaPrefixes = null,
+		int headerCacheCapacity = 100_000,
 		int maxAppendSize = 16 * 1024 * 1024,
 		int maxEventSize = 1024 * 1024) {
 		_logger = logger;
 		_systemClock = systemClock;
 		_maxAppendSize = maxAppendSize;
 		_maxEventSize = maxEventSize;
-		_backend = storage.Backend;
-		_headerCacheCapacity = storage.HeaderCacheCapacity;
+		_engine = engine;
+		_headerCacheCapacity = headerCacheCapacity;
 
-		switch (storage.Backend) {
-			case StorageBackend.Sqlite: {
-				var databaseFile = storage.DatabaseFile
-				                   ?? throw new ArgumentException("SQLite storage requires a database file.",
-					                   nameof(storage));
-				var writeConnectionString = new SqliteConnectionStringBuilder {
-					DataSource = databaseFile.FullName,
-					Mode = SqliteOpenMode.ReadWriteCreate,
-					Pooling = false
-				}.ToString();
+		_writeConnectionFactory = schema => engine.CreateWriteConnection(schema);
+		_readConnectionFactory = () => engine.OpenReadConnection();
 
-				var readConnectionString = new SqliteConnectionStringBuilder {
-					DataSource = databaseFile.FullName,
-					Mode = SqliteOpenMode.ReadWrite,
-					Pooling = true
-				}.ToString();
-
-				_writeConnectionFactory = _ => new SqliteConnection(writeConnectionString);
-				_readConnectionFactory = CreateSqliteReadConnectionFactory(readConnectionString);
-				break;
+		if (engine.SupportsPartitions) {
+			foreach (var prefix in schemaPrefixes ?? []) {
+				_schemaPrefixes.Add(ValidateSchemaPrefix(prefix));
 			}
-			case StorageBackend.Postgres: {
-				var connectionString = storage.ConnectionString
-				                       ?? throw new ArgumentException("Postgres storage requires a connection string.",
-					                       nameof(storage));
-				var builder = new NpgsqlConnectionStringBuilder(connectionString) {
-					Pooling = false
-				};
-				_postgresDataSource = NpgsqlDataSource.Create(connectionString);
-				_writeConnectionFactory = _ => new NpgsqlConnection(builder.ConnectionString);
-				_readConnectionFactory = () => _postgresDataSource.OpenConnection();
-				foreach (var prefix in storage.SchemaPrefixes ?? []) {
-					_schemaPrefixes.Add(ValidateSchemaPrefix(prefix));
-				}
-
-				break;
-			}
-			default:
-				throw new ArgumentOutOfRangeException(nameof(storage), storage.Backend, "Unsupported storage backend.");
 		}
 
 		// Provision the default writer plus any configured pre-seeds up front; everything else is created on demand.
@@ -141,81 +103,22 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		long initialPosition = 0;
 		long? lockKey = null;
 
-		if (_backend == StorageBackend.Postgres) {
-			SetSearchPath(connection, schema);
-			ProvisionPostgresSchema(connection, schema);
-			lockKey = PartitionWriterLockKey(schema);
-			AcquirePartitionLock(connection, lockKey.Value, schema);
-			using var command = connection.CreateCommand();
-			initialPosition = ReadGlobalMaxPosition(command);
-		} else {
-			InitializeSqliteSchema(connection);
+		_engine.PreparePartitionConnection(connection, schema);
+		_engine.ProvisionPartition(connection, schema, _logger);
+		lockKey = _engine.ComputeWriterLockKey(schema);
+		if (lockKey is { } key) {
+			_engine.AcquireWriterLock(connection, key, schema, _logger);
 		}
+
+		// Seed the in-memory position counter from the database for both backends.
+		// This enables SQLite to avoid MAX(position) scans in the append hot loop.
+		using var command = connection.CreateCommand();
+		initialPosition = ReadGlobalMaxPosition(command);
 
 		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition,
 			_headerCacheCapacity, _cts.Token);
 		writer.Start();
 		return writer;
-	}
-
-	private static Func<DbConnection> CreateSqliteReadConnectionFactory(string readConnectionString) => () => {
-		var connection = new SqliteConnection(readConnectionString);
-		connection.Open();
-		connection.CreateFunction<string, string, bool>("regexp",
-			(pattern, input) => input is not null && pattern is not null && SqliteRegexCache.Get(pattern).IsMatch(input));
-		return connection;
-	};
-
-	// The SQLite REGEXP scalar function fires once per scanned row, so compiling the pattern inside it (the prior
-	// behavior) recompiled the regex for every row of a regex-filtered read. Cache compiled regexes in a bounded
-	// LRU shared across all read connections: hot patterns stay compiled, the cap bounds memory, and a pattern
-	// past the cap evicts the coldest entry rather than running uncompiled-per-row.
-	private const int SqliteRegexCacheCap = 256;
-
-	private static readonly RegexLruCache SqliteRegexCache = new(SqliteRegexCacheCap);
-
-	// Bounded, thread-safe LRU of compiled regexes. Shared statically across read connections (the REGEXP
-	// function fires concurrently from different reads), so unlike the per-writer LruHeaderCache it locks. The
-	// expensive Regex compile runs outside the lock; the lock only guards the O(1) dictionary/list bookkeeping.
-	private sealed class RegexLruCache(int capacity) {
-		private readonly int _capacity = Math.Max(1, capacity);
-
-		private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Regex>>> _map = new();
-		private readonly LinkedList<KeyValuePair<string, Regex>> _order = new();
-		private readonly object _gate = new();
-
-		public Regex Get(string pattern) {
-			lock (_gate) {
-				if (_map.TryGetValue(pattern, out var hit)) {
-					_order.Remove(hit);
-					_order.AddFirst(hit);
-					return hit.Value.Value;
-				}
-			}
-
-			// Compile outside the lock — compilation is the costly part and must not serialize concurrent reads.
-			var regex = new Regex(pattern, RegexOptions.Compiled);
-
-			lock (_gate) {
-				// Another read may have compiled the same pattern while we were unlocked; prefer the cached one.
-				if (_map.TryGetValue(pattern, out var raced)) {
-					_order.Remove(raced);
-					_order.AddFirst(raced);
-					return raced.Value.Value;
-				}
-
-				var node = _order.AddFirst(new KeyValuePair<string, Regex>(pattern, regex));
-				_map[pattern] = node;
-
-				if (_map.Count > _capacity) {
-					var lru = _order.Last!;
-					_order.RemoveLast();
-					_map.Remove(lru.Value.Key);
-				}
-
-				return regex;
-			}
-		}
 	}
 
 	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
@@ -328,7 +231,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 			writer.Dispose();
 		}
 
-		_postgresDataSource?.Dispose();
+		_engine.Dispose();
 		_cts.Cancel();
 		_cts.Dispose();
 	}

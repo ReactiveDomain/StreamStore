@@ -1,7 +1,12 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/StreamStore.csproj" />
+    <Project Path="src/StreamStore.Sqlite/StreamStore.Sqlite.csproj" />
+    <Project Path="src/StreamStore.Postgres/StreamStore.Postgres.csproj" />
     <Project Path="src.LocalDataStore/LocalDataStore.csproj" />
+  </Folder>
+  <Folder Name="/host/">
+    <Project Path="host/StreamStore.Host/StreamStore.Host.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TestSupport/TestSupport.csproj" />

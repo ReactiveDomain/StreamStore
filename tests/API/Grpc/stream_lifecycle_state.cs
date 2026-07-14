@@ -13,6 +13,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 
 	public stream_lifecycle_state(Fixture fixture) => _fixture = fixture;
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task truncate_before_max_value_is_truncation_not_deletion() {
 		var stream = _fixture.GetStreamName();
@@ -32,6 +33,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.NotNull(metadata.Metadata.TruncateBefore);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task soft_delete_preserves_custom_metadata() {
 		var stream = _fixture.GetStreamName();
@@ -51,6 +53,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Null(metadata.Metadata.TruncateBefore);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task full_lifecycle_created_softdelete_recreate_truncate_softdelete_harddelete() {
 		var stream = _fixture.GetStreamName();
@@ -116,6 +119,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Equal(new StreamPosition(0), entry.Event.EventNumber);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task metastream_records_explicit_lifecycle_transition_events() {
 		var stream = _fixture.GetStreamName();
@@ -143,6 +147,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Equal(100, metadata.Metadata.MaxCount);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task hard_delete_records_marker_in_readable_but_not_writeable_metastream() {
 		var stream = _fixture.GetStreamName();
@@ -160,6 +165,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 			_fixture.Client.SetStreamMetadataAsync(stream, StreamState.Any, new StreamMetadata(maxCount: 5)));
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task soft_deleting_an_already_soft_deleted_stream_is_idempotent() {
 		var stream = _fixture.GetStreamName();
@@ -179,6 +185,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Equal(1, softDeletes);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task appending_to_a_soft_deleted_stream_preserves_max_count() {
 		var stream = _fixture.GetStreamName();
@@ -215,6 +222,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 			.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End).ToArrayAsync().AsTask());
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task backward_read_of_a_fully_trimmed_active_stream_is_empty_success() {
 		var stream = _fixture.GetStreamName();
@@ -229,6 +237,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Empty(events);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task double_soft_delete_is_idempotent_even_with_a_mismatched_expected_version() {
 		var stream = _fixture.GetStreamName();
@@ -243,6 +252,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		await Assert.ThrowsAsync<StreamNotFoundException>(() => Read(stream).AsTask());
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task deleting_a_metadata_stream_directly_is_rejected() {
 		var stream = _fixture.GetStreamName();
@@ -259,6 +269,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Equal(StatusCode.InvalidArgument, tomb.StatusCode);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task deleting_or_tombstoning_a_system_stream_is_rejected() {
 		var eventType = $"sys{Guid.NewGuid():N}";
@@ -295,6 +306,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		Assert.Equal(3, etAfter.Length);
 	}
 
+	[Trait("KurrentDb", "Divergent")]
 	[Fact]
 	public async Task undelete_restores_events_to_the_event_type_projection() {
 		var eventType = $"ut{Guid.NewGuid():N}";

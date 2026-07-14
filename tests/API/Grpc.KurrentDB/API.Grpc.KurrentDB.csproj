@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
-		<VSTestTestCaseFilter>Category!=LongRunning&amp;Category!=PrivateServer&amp;Category!=DedicatedDatabase&amp;Category!=Benchmark&amp;Category!=InProcess&amp;Category!=Idempotency</VSTestTestCaseFilter>
+		<!-- KurrentDb!=Divergent skips the tests that assert StreamStore's deliberate divergences from KurrentDB
+		     (they can't pass against a real KurrentDB; they still run against StreamStore in the sqlite/postgres tiers). -->
+		<VSTestTestCaseFilter>Category!=LongRunning&amp;Category!=PrivateServer&amp;Category!=DedicatedDatabase&amp;Category!=Benchmark&amp;Category!=InProcess&amp;Category!=Idempotency&amp;KurrentDb!=Divergent</VSTestTestCaseFilter>
 	</PropertyGroup>
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />

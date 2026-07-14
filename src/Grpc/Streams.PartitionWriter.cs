@@ -68,9 +68,7 @@ partial class Streams {
 		}
 
 		public DbTransaction BeginWriteTransaction() =>
-			_owner._backend == StorageBackend.Postgres
-				? Connection.BeginTransaction(IsolationLevel.ReadCommitted)
-				: Connection.BeginTransaction(IsolationLevel.Serializable);
+			_owner._engine.BeginWriteTransaction(Connection);
 
 		public bool TryGetHeader(string hash, out StreamHeaderCacheEntry entry) =>
 			_headerCache.TryGetValue(hash, out entry);
@@ -126,16 +124,12 @@ partial class Streams {
 		public void Dispose() {
 			_writes.Writer.TryComplete();
 
-			if (_lockKey is { } key && _owner._backend == StorageBackend.Postgres
-			                        && Connection.State == ConnectionState.Open) {
+			if (_lockKey is { } key && Connection.State == ConnectionState.Open) {
 				try {
-					using var command = Connection.CreateCommand();
-					command.CommandText = "SELECT pg_advisory_unlock(@key);";
-					command.AddWithValue("@key", key);
-					command.ExecuteNonQueryLogged(_owner._logger);
+					_owner._engine.ReleaseWriterLock(Connection, key, _owner._logger);
 				} catch (Exception ex) {
 					_owner._logger.LogWarning(ex,
-						"Failed to release Postgres writer advisory lock for schema {schema}.", Schema);
+						"Failed to release writer advisory lock for schema {schema}.", Schema);
 				}
 			}
 

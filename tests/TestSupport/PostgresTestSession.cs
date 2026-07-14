@@ -23,8 +23,10 @@ public sealed class PostgresTestSession : IAsyncDisposable {
 		var adminConnectionString = PostgresAdminConnection.Require();
 		var (connectionString, databaseName) =
 			await PostgresTestDatabase.CreateUniqueAsync(adminConnectionString);
-		var streams = new Grpc.Streams(StorageOptions.ForPostgres(connectionString, schemaPrefixes), new SystemClock(),
-			NullLogger<Grpc.Streams>.Instance);
+		var options = StorageOptions.ForPostgres(connectionString, schemaPrefixes);
+		var streams = new Grpc.Streams(options.CreateEngine(), new SystemClock(),
+			NullLogger<Grpc.Streams>.Instance, schemaPrefixes: options.SchemaPrefixes,
+			headerCacheCapacity: options.HeaderCacheCapacity);
 		return new PostgresTestSession(adminConnectionString, connectionString, databaseName, streams);
 	}
 

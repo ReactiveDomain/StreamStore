@@ -26,7 +26,8 @@ public abstract class BackupHarness : IDisposable {
 	// Opens a Streams service over an existing database file. Used by the "reopen the backup as a
 	// working store" test; the caller owns disposing the returned instance.
 	protected static Grpc.Streams NewStore(FileInfo databaseFile) =>
-		new(databaseFile, new SystemClock(), NullLogger<Grpc.Streams>.Instance);
+		new(new ReactiveDomain.StreamStore.Storage.SqliteStorageEngine(databaseFile),
+			new SystemClock(), NullLogger<Grpc.Streams>.Instance);
 
 	// A temp path for a backup file. Cleaned up on Dispose along with its -wal/-shm siblings, which
 	// appear if the backup is later reopened as a live (WAL-mode) store.

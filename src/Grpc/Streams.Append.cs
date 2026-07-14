@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text;
 using Grpc.Core;
+using ReactiveDomain.StreamStore.Storage;
 using ReactiveDomain.StreamStore.Streams;
 using Uuid = KurrentDB.Client.Uuid;
 
@@ -35,9 +36,18 @@ partial class Streams {
 			byte[] jsonMetadata)>();
 
 		var size = 0;
+		// A size-limit violation is deferred rather than thrown mid-stream: on a client-streaming call, throwing
+		// while the client is still writing half-closes the call and races the trailing status, so the client
+		// sometimes observes Cancelled instead of the InvalidArgument error. We keep reading (draining) the rest
+		// of the request stream and throw once it completes, so the client reliably receives the real status.
+		RpcException? sizeError = null;
 		while (await requestStream.MoveNext()) {
 			if (requestStream.Current.ContentCase != AppendReq.ContentOneofCase.ProposedMessage)
 				throw new InvalidOperationException();
+
+			if (sizeError is not null) {
+				continue; // over the limit already — drain remaining messages without processing them
+			}
 
 			var proposedMessage = requestStream.Current.ProposedMessage;
 			var data = proposedMessage.Data.ToByteArray();
@@ -53,14 +63,16 @@ partial class Streams {
 
 			var eventSize = data.Length + metadata.Length + eventType.Length;
 			if (eventSize > _maxEventSize) {
-				throw RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
+				sizeError = RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
 					_maxEventSize);
+				continue;
 			}
 
 			size += data.Length;
 
 			if (size > _maxAppendSize) {
-				throw RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
+				sizeError = RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
+				continue;
 			}
 
 			events.Add((
@@ -70,6 +82,10 @@ partial class Streams {
 				contentType,
 				data,
 				metadata));
+		}
+
+		if (sizeError is not null) {
+			throw sizeError;
 		}
 
 		var partition = ResolvePartition(context);
@@ -233,11 +249,11 @@ partial class Streams {
 	}
 
 	private long CurrentGlobalPosition(PartitionWriter writer, DbCommand command) =>
-		_backend == StorageBackend.Postgres ? writer.NextPosition : ReadGlobalMaxPosition(command);
+		_engine.MaintainsWriterPositionCounter ? writer.NextPosition : ReadGlobalMaxPosition(command);
 
 	private (long id, long version, long position, int state)
 		LoadStreamHeaderFromDb(PartitionWriter writer, DbCommand command, StreamName streamName) {
-		var position = _backend == StorageBackend.Postgres
+		var position = _engine.MaintainsWriterPositionCounter
 			? writer.NextPosition
 			: ReadGlobalMaxPosition(command);
 

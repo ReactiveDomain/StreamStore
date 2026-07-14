@@ -1,14 +1,11 @@
-using System.Data;
-using System.Data.Common;
 using Grpc.Core;
-using Microsoft.Data.Sqlite;
 
 // ReSharper disable once CheckNamespace
 namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
 	public async Task TakeBackupAsync(FileInfo backupFile, CancellationToken cancellationToken) {
-		if (_backend == StorageBackend.Postgres) {
+		if (!_engine.SupportsBackup) {
 			throw new RpcException(new Status(StatusCode.Unimplemented,
 				"TakeBackup is not supported on PostgreSQL. Use pg_dump or your platform backup tooling."));
 		}
@@ -19,32 +16,7 @@ partial class Streams {
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		if (_backend != StorageBackend.Sqlite) {
-			throw new InvalidOperationException("TakeBackup is only supported on SQLite.");
-		}
-
-		var sqliteWriteConnection = (SqliteConnection)PublicWriter.Connection;
-		var reopened = sqliteWriteConnection.State == ConnectionState.Closed;
-		var source = reopened
-			? new SqliteConnection(sqliteWriteConnection.ConnectionString)
-			: sqliteWriteConnection;
-		try {
-			if (reopened) {
-				source.Open();
-			}
-
-			using var destination = new SqliteConnection(new SqliteConnectionStringBuilder {
-				DataSource = backupFile.FullName,
-				Pooling = false
-			}.ToString());
-			destination.Open();
-
-			source.BackupDatabase(destination);
-		} finally {
-			if (reopened) {
-				source.Dispose();
-			}
-		}
+		_engine.Backup(PublicWriter.Connection, backupFile, _logger);
 	}
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
