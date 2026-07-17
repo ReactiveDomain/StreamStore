@@ -94,9 +94,7 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 
 		// $streams is the stream-enumeration index: exactly one "0@<stream>" $> link is emitted when the stream
 		// is created (on event 0), mirroring ESDB's IndexStreams projection.
-		var entries = await _fixture.Client
-			.ReadStreamAsync(Direction.Forwards, Constants.Streams.StreamsIndex, StreamPosition.Start)
-			.ToArrayAsync();
+		var entries = await ReadStreamsIndexUntilLinked(stream, resolveLinkTos: false);
 
 		Assert.Single(entries, e => e.OriginalEvent.EventType == Constants.EventTypes.LinkTo
 			&& Encoding.UTF8.GetString(e.OriginalEvent.Data.ToArray()) == $"0@{stream}");
@@ -107,11 +105,9 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 		var stream = _fixture.GetStreamName();
 		await _fixture.Client.AppendToStreamAsync(stream, StreamState.NoStream, _fixture.CreateTestEvents(2));
 
-		var resolved = await _fixture.Client
-			.ReadStreamAsync(Direction.Forwards, Constants.Streams.StreamsIndex, StreamPosition.Start,
-				resolveLinkTos: true)
+		var resolved = (await ReadStreamsIndexUntilLinked(stream, resolveLinkTos: true))
 			.Where(e => Encoding.UTF8.GetString(e.OriginalEvent.Data.ToArray()) == $"0@{stream}")
-			.ToArrayAsync();
+			.ToArray();
 
 		var entry = Assert.Single(resolved);
 		Assert.NotNull(entry.Event); // link resolved to the target
@@ -331,6 +327,26 @@ public class stream_lifecycle_state : IClassFixture<stream_lifecycle_state.Fixtu
 
 	private ValueTask<ResolvedEvent[]> Read(string stream) =>
 		_fixture.Client.ReadStreamAsync(Direction.Forwards, stream, StreamPosition.Start).ToArrayAsync();
+
+	// Reads the $streams index until the stream's "0@<stream>" creation link appears. StreamStore writes
+	// the link synchronously during the append (found on the first read); KurrentDB's IndexStreams
+	// projection is asynchronous, so the link lands shortly after the append acknowledges — poll for it.
+	private async Task<ResolvedEvent[]> ReadStreamsIndexUntilLinked(string stream, bool resolveLinkTos) {
+		for (var attempt = 0; attempt < 50; attempt++) {
+			var read = _fixture.Client.ReadStreamAsync(Direction.Forwards, Constants.Streams.StreamsIndex,
+				StreamPosition.Start, resolveLinkTos: resolveLinkTos);
+			if (await read.ReadState == ReadState.Ok) {
+				var events = await read.ToArrayAsync();
+				if (events.Any(e => Encoding.UTF8.GetString(e.OriginalEvent.Data.ToArray()) == $"0@{stream}")) {
+					return events;
+				}
+			}
+
+			await Task.Delay(100);
+		}
+
+		return [];
+	}
 
 	public class Fixture : ESDBClientFixture {
 		protected override Task Given() => Task.CompletedTask;
