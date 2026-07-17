@@ -252,8 +252,9 @@ public class append_to_stream : IClassFixture<append_to_stream.Fixture> {
 		// NextExpectedStreamState for a StreamExists expectation is a client-side artifact of the append
 		// protocol, not the server's encoding: StreamStore speaks the streaming Append RPC, whose client
 		// decoder maps any non-revision expected state to NoStream; KurrentDB advertises BatchAppend, whose
-		// client decoder defaults to Any. Both are the correct decoded value for their protocol.
-		var expected = StorageTarget.UseExternalKurrentDb ? StreamState.Any : StreamState.NoStream;
+		// client decoder echoes the requested StreamExists state back (as of KurrentDB.Client 1.4.0 — 1.2.0
+		// returned Any). Both are the correct decoded value for their protocol/client.
+		var expected = StorageTarget.UseExternalKurrentDb ? StreamState.StreamExists : StreamState.NoStream;
 		Assert.Equal(expected, wrongExpectedVersionResult.NextExpectedStreamState);
 	}
 
