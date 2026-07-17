@@ -10,7 +10,7 @@
 	<ItemGroup>
 		<ProjectReference Include="../../src/StreamStore.csproj" />
 		<ProjectReference Include="../../src/StreamStore.Postgres/StreamStore.Postgres.csproj" />
-		<PackageReference Include="KurrentDB.Client" Version="1.2.0" />
+		<PackageReference Include="KurrentDB.Client" Version="1.4.0" />
 	</ItemGroup>
 
 </Project>
