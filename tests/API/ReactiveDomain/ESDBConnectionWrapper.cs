@@ -40,25 +40,31 @@ internal class ESDBConnectionWrapper(
 	Uri connectionString,
 	string? bearerToken,
 	ILogger logger,
-	string? partition = null)
+	string? partition = null,
+	string? username = null,
+	string? password = null)
 	: IStreamStoreConnection {
-	private readonly KurrentDBClient _client = CreateClient(connectionString, bearerToken, partition);
+	private readonly KurrentDBClient _client =
+		CreateClient(connectionString, bearerToken, username, password, partition);
 
-	private static KurrentDBClient CreateClient(Uri connectionString, string? bearerToken, string? partition) {
+	private static KurrentDBClient CreateClient(Uri connectionString, string? bearerToken, string? username,
+		string? password, string? partition) {
 		var settings = KurrentDBClientSettings.Create(connectionString.ToString());
 		// Large single-transaction appends/reads (e.g. CanHandleLargeNumberOfEventsInOneTransaction at 50k
 		// events) legitimately take many seconds on the shared host; give operations generous bounded headroom
 		// so they don't trip the default operation deadline under load.
 		settings.DefaultDeadline = TimeSpan.FromMinutes(2);
 
-		// Connection-wide interceptors. The bearer token MUST ride an interceptor, not per-call KurrentDB
-		// UserCredentials: the .NET gRPC client drops per-call credentials on insecure (h2c) channels, and
-		// every StreamStore host deployment is h2c, so a per-call token would silently never reach the wire
-		// (#18). A partition-bound connection likewise stamps the streamstore-partition header on every call,
-		// routing its reads/writes to a dedicated Postgres schema.
+		// Connection-wide interceptors. Auth MUST ride an interceptor, not per-call KurrentDB UserCredentials:
+		// the .NET gRPC client drops per-call credentials on insecure (h2c) channels, and every StreamStore
+		// host deployment is h2c, so a per-call token would silently never reach the wire (#18). Bearer (the
+		// StreamStore host) and basic username/password (real KurrentDB nodes, #13) are mutually exclusive; a
+		// partition-bound connection also stamps the streamstore-partition header, routing to a Postgres schema.
 		var interceptors = new List<Interceptor>();
 		if (bearerToken is not null) {
 			interceptors.Add(new BearerTokenInterceptor(bearerToken));
+		} else if (username is not null && password is not null) {
+			interceptors.Add(new BasicAuthInterceptor(username, password));
 		}
 		if (partition is not null) {
 			interceptors.Add(new PartitionInterceptor(partition));

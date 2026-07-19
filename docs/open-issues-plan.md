@@ -118,13 +118,20 @@ per-call credentials is safe today — no StreamStore host validates auth yet (t
 
 **Validation:** Sqlite lane 46/46, LocalDataStore lane 46/46 (Debug, in-proc). Host project builds.
 
-### #13 — KurrentDB basic username/password (independent)
-- [ ] Thread per-connection username/password (or credentials object) into
-      `KurrentDBClientSettings` for the kdb connection path; no global/hardcoded creds.
-- [ ] No-credentials behavior unchanged; credentials never logged or embedded in logged
-      connection strings.
-- [ ] Verify the mechanism on the wire (don't trust call credentials on insecure channels,
-      per #18); wrong password fails connect with a clear error, no silent fallback.
+### #13 — KurrentDB basic username/password (independent)  ✅ code+tests landed on branch
+- [x] Added `src/Grpc/BasicAuthInterceptor.cs` (mirror of `BearerTokenInterceptor`) stamping
+      `authorization: Basic base64(username:password)` connection-wide, using `Constants.Headers.BasicScheme`.
+- [x] `ESDBConnectionWrapper` constructor gained optional `username`/`password`; `CreateClient` installs the
+      basic interceptor when both are set (mutually exclusive with bearer). Per-connection, not global.
+- [x] No-credentials path unchanged (no interceptor). Credentials live only in the composed header value —
+      never logged, never placed in a connection string.
+- [x] `BasicAuthInterceptorTests`: stamps the exact `Basic <base64>` header (base64 of `user:pass`); does not
+      overwrite a preset `authorization` header. *Wire mechanism is identical to the bearer path, which is
+      verified end-to-end by `BearerAuthEndToEndTests`; real-node (wrong-password-fails) verification is a
+      CI/external-KurrentDB-lane concern — noted, not runnable in-proc here.*
+
+**Validation:** Sqlite lane 48/48, LocalDataStore lane 48/48 (Debug, in-proc). **Tier 2 complete** (bar #19
+phase 2, blocked on the token-format decision).
 
 ---
 
