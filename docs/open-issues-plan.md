@@ -46,18 +46,22 @@ carry-back the maintainer must do from the committed diff — left unchecked on 
 **Validation:** Sqlite lane 35/35, LocalDataStore lane 35/35 (Debug, in-proc). Postgres/KurrentDB
 lanes need external servers — left to CI.
 
-### PR B — pump semantics (#16 + #17)
-- [ ] #16: in `SubscribeToStreamFrom` and `SubscribeToAllFrom`, change the post-drop
-      `break` → `return` (the `break` binds to the `switch`, not the `await foreach`).
-      Reverse-port from Shoebox PR 251.
-- [ ] #17: in `WaitForEstablished`, observe the discarded `Task.Wait(30s)` result; on
-      timeout fail loud — throw `TimeoutException` from `Subscribe*` or drive
-      `subscriptionDropped(...)`, whichever the suite pins.
-- [ ] Add conformance tests for all four Subscribe overloads: handler-throws → exactly
-      one drop with `SubscribingError`, no delivery after the drop, clean resubscribe
-      receives each event once.
-- [ ] Add a conformance test: a never-established subscription fails loudly (covers #17).
+### PR B — pump semantics (#16 + #17)  ✅ code+tests landed on branch; in-proc lanes green
+- [x] #16: both `SubscribeToStreamFrom` and `SubscribeToAllFrom` post-drop `break` → `return`
+      (the `break` bound to the `switch`, not the `await foreach`). Both `*From` catch blocks
+      are byte-identical, so one edit fixed both; non-`From` overloads were already correct.
+- [x] #17: replaced `WaitForEstablished` with testable `AwaitEstablished` returning
+      `{Established, Faulted, TimedOut}`; all four `Subscribe*` now **cancel the pump and throw
+      `TimeoutException`** on `TimedOut` instead of silently returning an un-established sub.
+- [x] Conformance tests: `subscribe_to_{stream,stream_from,all,all_from}_stops_pumping_after_handler_throws`
+      — handler throw → exactly one `SubscribingError` drop, no delivery after the drop. Scoped
+      to wrapper backends (LocalDataStore skipped — see Finding 3). *Resubscribe-receives-once is
+      already covered by the existing `can_subscribe_*` tests; not re-added.*
+- [x] `await_established_reports_timeout_fault_and_success` pins the #17 timeout branch
+      deterministically (TCS-driven; the real host establishes too fast to time out).
 - [ ] Mirror PR B to the frontend copy; run the conformance suite green.
+
+**Validation:** Sqlite lane 40/40, LocalDataStore lane 40/40 (Debug, in-proc).
 
 ### PR C — disposal lifecycle (#21)
 - [ ] Track live subscriptions in the connection.
@@ -155,3 +159,11 @@ lanes need external servers — left to CI.
    It's in the RD package (0.15.2), not editable from this repo, and the conformance suite
    doesn't run the epoch assertion against the Mock — so no failure here. **Upstream follow-up
    for the RD repo** if the Mock is meant to honor the documented ms contract.
+
+3. **LocalDataStore does not isolate a throwing `eventAppeared` handler.** `DataStore`'s
+   `Subscription`/`AllStreamSubscription` call `_eventAppeared(...)` with no try/catch and never
+   fire `subscriptionDropped(SubscribingError)` — a handler throw propagates synchronously into
+   the appender's `AppendToStream` call (bus-dispatch model), unlike the wrapper's pump which
+   drops-and-stops. The #16 pump-stops tests skip the LocalDataStore backend for this reason.
+   Making LocalDataStore honor the same drop contract is a separate behavioral change (frontend
+   copy — carry-back applies). **Candidate follow-up**, out of #16's scope.

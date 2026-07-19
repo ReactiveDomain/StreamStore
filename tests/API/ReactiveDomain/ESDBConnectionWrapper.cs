@@ -240,7 +240,14 @@ internal class ESDBConnectionWrapper(
 				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.ServerError, ex);
 			}
 		}, cts.Token);
-		WaitForEstablished(established);
+		if (AwaitEstablished(established.Task, EstablishTimeout) == EstablishOutcome.TimedOut) {
+			// Establishment never completed: stop the pump and fail loud rather than hand back a subscription
+			// that looks healthy but will silently miss every event appended before it establishes.
+			cts.Cancel();
+			throw new TimeoutException(
+				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
+		}
+
 		return new Disposer(() => {
 			cts.Cancel();
 			cts.Dispose();
@@ -275,7 +282,10 @@ internal class ESDBConnectionWrapper(
 							} catch (Exception ex) {
 								logger.LogTrace(ex, "An error occurred in the eventAppeared callback");
 								subscriptionDropped?.Invoke(SubscriptionDropReasonRD.SubscribingError, ex);
-								break;
+								// return, not break: break binds to the switch, so the await foreach would keep
+								// pumping after the drop — repeated drop callbacks and, if the caller resubscribes,
+								// double delivery into a consumer that believes this subscription is dead.
+								return;
 							}
 					}
 				}
@@ -288,7 +298,14 @@ internal class ESDBConnectionWrapper(
 				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.ServerError, ex);
 			}
 		}, cts.Token);
-		WaitForEstablished(established);
+		if (AwaitEstablished(established.Task, EstablishTimeout) == EstablishOutcome.TimedOut) {
+			// Establishment never completed: stop the pump and fail loud rather than hand back a subscription
+			// that looks healthy but will silently miss every event appended before it establishes.
+			cts.Cancel();
+			throw new TimeoutException(
+				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
+		}
+
 		return new Disposer(() => {
 			cts.Cancel();
 			cts.Dispose();
@@ -326,7 +343,14 @@ internal class ESDBConnectionWrapper(
 				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.ServerError, ex);
 			}
 		}, cts.Token);
-		WaitForEstablished(established);
+		if (AwaitEstablished(established.Task, EstablishTimeout) == EstablishOutcome.TimedOut) {
+			// Establishment never completed: stop the pump and fail loud rather than hand back a subscription
+			// that looks healthy but will silently miss every event appended before it establishes.
+			cts.Cancel();
+			throw new TimeoutException(
+				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
+		}
+
 		return new Disposer(() => {
 			cts.Cancel();
 			cts.Dispose();
@@ -358,7 +382,10 @@ internal class ESDBConnectionWrapper(
 							} catch (Exception ex) {
 								logger.LogTrace(ex, "An error occurred in the eventAppeared callback");
 								subscriptionDropped?.Invoke(SubscriptionDropReasonRD.SubscribingError, ex);
-								break;
+								// return, not break: break binds to the switch, so the await foreach would keep
+								// pumping after the drop — repeated drop callbacks and, if the caller resubscribes,
+								// double delivery into a consumer that believes this subscription is dead.
+								return;
 							}
 					}
 				}
@@ -371,7 +398,14 @@ internal class ESDBConnectionWrapper(
 				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.ServerError, ex);
 			}
 		}, cts.Token);
-		WaitForEstablished(established);
+		if (AwaitEstablished(established.Task, EstablishTimeout) == EstablishOutcome.TimedOut) {
+			// Establishment never completed: stop the pump and fail loud rather than hand back a subscription
+			// that looks healthy but will silently miss every event appended before it establishes.
+			cts.Cancel();
+			throw new TimeoutException(
+				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
+		}
+
 		return new Disposer(() => {
 			cts.Cancel();
 			cts.Dispose();
@@ -379,14 +413,21 @@ internal class ESDBConnectionWrapper(
 		});
 	}
 
-	// Subscriptions are pumped on a background task; block the caller until the subscription is actually
-	// established server-side (first message received) so events appended immediately after Subscribe*
-	// returns are not missed. The mock/DataStore establishes synchronously and callers rely on it.
-	private static void WaitForEstablished(TaskCompletionSource established) {
+	private static readonly TimeSpan EstablishTimeout = TimeSpan.FromSeconds(30);
+
+	internal enum EstablishOutcome { Established, Faulted, TimedOut }
+
+	// Subscriptions are pumped on a background task; a Subscribe* caller blocks until the subscription is
+	// actually established server-side (first message received) so events appended immediately after it
+	// returns are not missed. The mock/DataStore establishes synchronously and callers rely on that.
+	// TimedOut means establishment did not complete in time — the caller MUST fail loud (cancel the pump and
+	// throw) rather than return an un-established subscription that would silently miss events. Faulted means
+	// establishment threw; that failure is surfaced separately via subscriptionDropped by the pump's catch.
+	internal static EstablishOutcome AwaitEstablished(Task establishedTask, TimeSpan timeout) {
 		try {
-			established.Task.Wait(TimeSpan.FromSeconds(30));
+			return establishedTask.Wait(timeout) ? EstablishOutcome.Established : EstablishOutcome.TimedOut;
 		} catch (AggregateException) {
-			// Subscription faulted during establishment; the failure is surfaced via subscriptionDropped.
+			return EstablishOutcome.Faulted;
 		}
 	}
 

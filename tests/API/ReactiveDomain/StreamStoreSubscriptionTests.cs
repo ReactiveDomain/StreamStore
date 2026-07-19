@@ -252,6 +252,100 @@ public class StreamStoreSubscriptionTests {
 		}
 	}
 
+	// #17: AwaitEstablished is the decision the four Subscribe* overloads act on. A never-completing
+	// establishment must report TimedOut (so the caller fails loud), a completed one Established, a faulted
+	// one Faulted (that failure is surfaced separately via subscriptionDropped). Driving it with a TCS pins
+	// the timeout branch deterministically in milliseconds — the real host establishes too fast to time out.
+	[Fact]
+	public void await_established_reports_timeout_fault_and_success() {
+		var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		Assert.Equal(SpreadsheetAdapter.ESDBConnectionWrapper.EstablishOutcome.TimedOut,
+			SpreadsheetAdapter.ESDBConnectionWrapper.AwaitEstablished(never.Task, TimeSpan.FromMilliseconds(50)));
+
+		var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		done.SetResult();
+		Assert.Equal(SpreadsheetAdapter.ESDBConnectionWrapper.EstablishOutcome.Established,
+			SpreadsheetAdapter.ESDBConnectionWrapper.AwaitEstablished(done.Task, TimeSpan.FromSeconds(5)));
+
+		var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		faulted.SetException(new InvalidOperationException("establishment blew up"));
+		Assert.Equal(SpreadsheetAdapter.ESDBConnectionWrapper.EstablishOutcome.Faulted,
+			SpreadsheetAdapter.ESDBConnectionWrapper.AwaitEstablished(faulted.Task, TimeSpan.FromSeconds(5)));
+	}
+
+	// #16: when the eventAppeared handler throws, the pump must fire subscriptionDropped exactly once
+	// (SubscribingError) and then STOP — no further deliveries. Before the fix, the catch-up (*From) overloads
+	// ended the catch with `break`, which bound to the switch and left the await foreach pumping after the drop.
+	private void assert_pump_stops_after_handler_throws(IStreamStoreConnection conn, string streamName,
+		Func<Action<RecordedEvent>, Action<SubscriptionDropReason, Exception>, IDisposable> subscribe) {
+		// #16 is about the ESDBConnectionWrapper pump (KurrentDB/SQLite/Postgres hosts). The in-memory
+		// DataStore uses synchronous bus delivery and does not isolate a throwing handler into a
+		// SubscribingError drop — a separate concern tracked as a finding, not this bug. Skip it here.
+		if (conn is DataStore) return;
+		long delivered = 0;
+		long drops = 0;
+		SubscriptionDropReason? dropReason = null;
+		var sub = subscribe(
+			_ => {
+				Interlocked.Increment(ref delivered);
+				throw new Exception("handler boom");
+			},
+			(reason, ex) => {
+				dropReason = reason;
+				Interlocked.Increment(ref drops);
+			});
+		using (sub) {
+			// The first delivery makes the handler throw, which must produce exactly one drop.
+			AppendEvents(1, conn, streamName, 200);
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref drops) == 1, TimeSpan.FromSeconds(5),
+				msg: $"Expected exactly one drop, got {Interlocked.Read(ref drops)} on {conn.ConnectionName}");
+			Assert.Equal(SubscriptionDropReason.SubscribingError, dropReason);
+
+			// The pump is now dead: further appends must not be delivered, and must not produce more drops.
+			var deliveredAtDrop = Interlocked.Read(ref delivered);
+			AppendEvents(5, conn, streamName, 201);
+			Thread.Sleep(500); // give a still-running pump a chance to (wrongly) deliver, then assert it didn't
+			Assert.Equal(deliveredAtDrop, Interlocked.Read(ref delivered));
+			Assert.Equal(1, Interlocked.Read(ref drops));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_stream_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToStream(streamName, ea, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_stream_from_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToStreamFrom(streamName, null, CatchUpSubscriptionSettings.Default, ea, null, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_all_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToAll(ea, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_all_from_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToAllFrom(Position.Start, ea, CatchUpSubscriptionSettings.Default, null, dropped));
+		}
+	}
+
 
 	public class StreamCreatedTestEvent : IMessage {
 		public Guid MsgId { get; private set; }
