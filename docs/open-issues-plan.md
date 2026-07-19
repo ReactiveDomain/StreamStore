@@ -1,0 +1,157 @@
+# StreamStore open-issues plan
+
+Tracking sheet for the 11 open issues (main @ aa40af6). Work top-to-bottom; each
+box is a self-contained step. Tiers 1→3 are ordered by dependency; within a tier,
+follow the stated sequence. Check a box only when its code **and** its test have
+landed (and mirrored to the frontend copy where noted).
+
+**Two rules for all of Tier 1** (`ESDBConnectionWrapper.cs`):
+- Land the fix in the canonical frontend copy (`SpreadsheetAdapter/ESDBConnectionWrapper.cs`)
+  first, then mirror byte-identical here per the file header.
+- Every fix ships with the conformance test whose absence let the bug pass.
+
+**Loop protocol:** each iteration, pick the first unchecked box, do it, run the
+targeted tests for it, check the box, and stop. Do not batch unrelated boxes.
+
+**Working branch:** `chris/streamstore-open-issues` (off `main`). Committed per PR;
+not pushed / no GitHub PR opened yet.
+
+**Frontend mirror:** the canonical frontend repo (`SpreadsheetAdapter/`) is **not
+checked out on this machine**, so every "Mirror to the frontend copy" box is a manual
+carry-back the maintainer must do from the committed diff — left unchecked on purpose.
+
+---
+
+## Tier 1 — `ESDBConnectionWrapper` correctness
+
+### PR A — event mapping (#9 + #20)  ✅ code+tests landed on branch; in-proc lanes green
+- [x] **Prereq (discovered):** bump `ReactiveDomain`/`ReactiveDomain.Testing` 0.14.2 → **0.15.2**
+      (the version that ships `ProjectedEvent`; matches local RD source HEAD). Also bumped
+      `Microsoft.NET.Test.Sdk` 18.6.0 → 18.7.0 (transitively required by RD.Testing 0.15.2)
+      across the 4 `API.ReactiveDomain.*` test projects + `src.LocalDataStore`.
+- [x] #9: in `ToRecordedEventRD`, when `resolvedEvent.Link != null`, emit `ProjectedEvent`
+      (ProjectedStream = `Link.EventStreamId`, EventNumber = `OriginalEventNumber`,
+      OriginalEventNumber = `Event.EventNumber`); `Link == null` returns a plain
+      `RecordedEvent` as today. Matches `MockStreamStoreConnection`.
+- [x] #9: fix `can_subscribe_to_all` in `StreamStoreSubscriptionTests.cs` — now asserts 10
+      source events (plain `RecordedEvent`) + 20 `ProjectedEvent` link copies (was 30 lumped).
+- [x] #20: `CreatedEpoch` = `((DateTimeOffset)resolvedEvent.Event.Created).ToUnixTimeMilliseconds()`.
+- [x] #20: added `recorded_event_created_epoch_is_unix_milliseconds` in `StreamStoreReadTests`
+      (day-wide window: pins unit/origin, agnostic to the read-path tz offset in Finding 1).
+- [x] #20 (spillover): `src.LocalDataStore/DataStore.cs` stamped `CreatedEpoch` in **seconds**
+      (3 sites, `TotalSeconds`) — same unit bug in the in-repo backend; aligned to ms so the
+      conformance test holds for every backend. **Carry back to frontend LocalDataStore too.**
+- [ ] Mirror PR A to the frontend copy (wrapper + LocalDataStore); run the conformance suite green.
+
+**Validation:** Sqlite lane 35/35, LocalDataStore lane 35/35 (Debug, in-proc). Postgres/KurrentDB
+lanes need external servers — left to CI.
+
+### PR B — pump semantics (#16 + #17)
+- [ ] #16: in `SubscribeToStreamFrom` and `SubscribeToAllFrom`, change the post-drop
+      `break` → `return` (the `break` binds to the `switch`, not the `await foreach`).
+      Reverse-port from Shoebox PR 251.
+- [ ] #17: in `WaitForEstablished`, observe the discarded `Task.Wait(30s)` result; on
+      timeout fail loud — throw `TimeoutException` from `Subscribe*` or drive
+      `subscriptionDropped(...)`, whichever the suite pins.
+- [ ] Add conformance tests for all four Subscribe overloads: handler-throws → exactly
+      one drop with `SubscribingError`, no delivery after the drop, clean resubscribe
+      receives each event once.
+- [ ] Add a conformance test: a never-established subscription fails loudly (covers #17).
+- [ ] Mirror PR B to the frontend copy; run the conformance suite green.
+
+### PR C — disposal lifecycle (#21)
+- [ ] Track live subscriptions in the connection.
+- [ ] Dispose tracked subscriptions on `Close()` and `Dispose()`.
+- [ ] Make the per-subscription `Disposer` idempotent; swallow `ObjectDisposedException`
+      on double cancel/dispose. Port the tracked-list + `SubscriptionDisposable` pattern
+      from the bespoke downstream adapter.
+- [ ] Add a test: repeated `Dispose()`/`Close()` is safe; outstanding subscriptions are
+      cancelled on connection teardown.
+- [ ] Mirror PR C to the frontend copy; run the conformance suite green.
+
+---
+
+## Tier 2 — authentication
+
+### #18 — client: bearer token dropped on h2c (do first)
+- [ ] Replace the per-call `UserCredentials` path in `ESDBConnectionWrapper` with a
+      connection-wide `BearerTokenInterceptor` stamping `authorization: Bearer <token>`
+      (mirror of `PartitionInterceptor`). Port from Shoebox `BearerTokenInterceptor.cs`.
+- [ ] Add a wire-level pass-through test (Shoebox `BearerTokenPassThroughTests` shape):
+      recording handler asserts the header arrives on every call over the insecure transport.
+
+### #19 — host: server-side bearer validation
+- [ ] Phase 1: server gRPC interceptor/middleware reads `Constants.Authorization`,
+      rejects absent/invalid with `UNAUTHENTICATED`, behind a config switch that defaults
+      to open (preserving current local-sidecar behavior explicitly).
+- [ ] Phase 1: add a conformance/API lane that runs the suite against a token-requiring
+      host using #18's client half.
+- [ ] Phase 2 (BLOCKED on hosted zero-trust token-format decision): real token validation
+      (issuer/key) and partition-claim checks against the `streamstore-partition` header.
+      Do not invent a token format ahead of that decision.
+
+### #13 — KurrentDB basic username/password (independent)
+- [ ] Thread per-connection username/password (or credentials object) into
+      `KurrentDBClientSettings` for the kdb connection path; no global/hardcoded creds.
+- [ ] No-credentials behavior unchanged; credentials never logged or embedded in logged
+      connection strings.
+- [ ] Verify the mechanism on the wire (don't trust call credentials on insecure channels,
+      per #18); wrong password fails connect with a clear error, no silent fallback.
+
+---
+
+## Tier 3 — capability & performance
+
+### #10 — SQLite append throughput (highest downstream value)
+- [ ] Build/adopt a measurement harness; capture the Shoebox seed-gate baseline
+      (~1.17 ms/append; adventure-services seed 10.2s vs 5.0s in-memory).
+- [ ] Try group-commit/coalescing across queued appends in the write loop (server-only,
+      cheapest); measure delta.
+- [ ] If insufficient: add a client- or server-side append pipeline/batch API; measure.
+- [ ] If still insufficient: add an opt-in relaxed-durability mode for re-derivable bulk
+      loads; measure. Report before/after seed numbers on the issue.
+
+### #12 — server-side event filtering (needs #9 landed)
+- [ ] Add a server-side filter to subscriptions and catch-up reads: by event type
+      (`$et`), by category (`$ce`), and/or by explicit stream set.
+- [ ] Host evaluates the filter against the SQLite store and transmits only matches;
+      show measurably less transport/deserialization on a filtered catch-up.
+- [ ] Ensure checkpoints/positions stay correct under a filter (resume doesn't skip or
+      re-deliver); filter expressible through `IConfiguredConnection`/the gRPC contract.
+- [ ] Confirm filtered results compose with #9's dedup (link copies still tagged).
+
+### #11 — scavenge / compaction (most isolable; can go last)
+- [ ] Add a per-database scavenge/compaction op reclaiming (a) superseded events under
+      last-wins streams / below a truncation point, and (b) hard-deleted-stream events.
+- [ ] Support a per-stream keep-last-N / truncate-before marker so snapshot streams
+      compact to their tail while aggregate streams are untouched.
+- [ ] Safe online, or documented offline/maintenance mode; must not corrupt in-flight
+      reads/appends. Verify `$all`/category projections and stream tails stay correct
+      after scavenge.
+- [ ] Report space reclaimed (file size / event count before-after).
+
+---
+
+## Open question (resolve before PR A)
+- [x] #21 references `docs/esdb-wrapper-fixes-plan.md` — confirmed **absent from this repo**
+      (searched at `main`); it lives in the frontend repo, which isn't checked out here. The
+      (#1)/(#5) numbering is frontend-local; nothing in this repo depends on it.
+
+---
+
+## Findings (out of scope for the issues above — surfaced while doing PR A)
+
+1. **`Created` is returned in local time, not UTC, on the read path.** The Sqlite host
+   *writes* `created_utc` from `_systemClock.UtcNow` correctly, but a read-back event's
+   `Created`/`CreatedEpoch` come out ~4h behind wall-clock (UTC-4 here) — the value carries
+   local-time digits. So `CreatedEpoch` is correct Unix-**ms** (post-#20) but points at the
+   wrong instant by the local UTC offset. Reproduced deterministically via the in-proc Sqlite
+   host round-trip. Likely a read/parse-path DateTimeKind bug (host read serialization or the
+   KurrentDB client). **Candidate new issue.** The #20 epoch test is tz-tolerant so it doesn't
+   mask this — it pins unit/origin only.
+
+2. **`ReactiveDomain.Testing` Mock still stamps `CreatedEpoch` in seconds** (`TotalSeconds` in
+   `MockStreamStoreConnection`), the same unit bug just fixed in the wrapper and LocalDataStore.
+   It's in the RD package (0.15.2), not editable from this repo, and the conformance suite
+   doesn't run the epoch assertion against the Mock — so no failure here. **Upstream follow-up
+   for the RD repo** if the Mock is meant to honor the documented ms contract.

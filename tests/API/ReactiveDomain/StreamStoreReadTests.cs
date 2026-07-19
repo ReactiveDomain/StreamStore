@@ -44,6 +44,29 @@ public class StreamStoreReadTests {
 		Assert.Equal("WebDbFixture", _stores[0].ConnectionName);
 	}
 	[Fact]
+	public void recorded_event_created_epoch_is_unix_milliseconds() {
+		// #20: CreatedEpoch must be milliseconds since the Unix epoch, not Created.Ticks (100 ns since year
+		// 0001). Pin it against a wall-clock window around the append so a regression to ticks fails loudly.
+		foreach (var conn in _stores) {
+			var streamName = $"EpochTest-{Guid.NewGuid()}";
+			var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+			conn.AppendToStream(streamName, ExpectedVersion.Any, null, _serializer.Serialize(new ReadTestTestEvent(0)));
+			var after = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+			var slice = conn.ReadStreamForward(streamName, 0, 1);
+			Assert.Equal(1, slice.Events.Length);
+			var created = slice.Events[0].CreatedEpoch;
+			// This pins the UNIT and ORIGIN (Unix-ms), which is what #20 is about: ticks-since-0001 (~6.4e17)
+			// or ticks/ms-since-0001 (~6.4e13) fall many orders of magnitude outside this window. The window is
+			// deliberately a full day wide to stay agnostic to the separate Created timezone offset the host
+			// currently exhibits on the read path (Created returned in local time, not UTC) — see plan findings.
+			const long oneDayMs = 24L * 60 * 60 * 1000;
+			Assert.True(created >= before - oneDayMs && created <= after + oneDayMs,
+				$"CreatedEpoch {created} is not plausible Unix-milliseconds near [{before}, {after}] (likely a ticks regression)");
+		}
+	}
+
+	[Fact]
 	public void can_create_then_delete_stream() {
 
 		foreach (var conn in _stores) {

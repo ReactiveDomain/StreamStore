@@ -144,6 +144,7 @@ public class StreamStoreSubscriptionTests {
 			}
 
 			var events = new ConcurrentDictionary<string, int>();
+			long projectedCount = 0;
 			var sub = conn.SubscribeToAll(
 				evt => {
 					if (events.ContainsKey(evt.EventType))
@@ -152,7 +153,12 @@ public class StreamStoreSubscriptionTests {
 						events.TryAdd(evt.EventType, 1);
 
 					if (string.Compare(evt.EventType, nameof(AllSubscriptionTestEvent), StringComparison.OrdinalIgnoreCase) == 0) {
-						Interlocked.Increment(ref evtCount);
+						// #9: the source fact arrives once as a plain RecordedEvent; each resolved $ce-/$et- link
+						// copy arrives as a ProjectedEvent. Count them separately instead of lumping all as one.
+						if (evt is ProjectedEvent)
+							Interlocked.Increment(ref projectedCount);
+						else
+							Interlocked.Increment(ref evtCount);
 					}
 				},
 				(reason, ex) => dropped = true,
@@ -165,9 +171,14 @@ public class StreamStoreSubscriptionTests {
 				conn.TryConfirmStream(stream, 5);
 			}
 			Assert.False(dropped);
-			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref evtCount) == 30,
+			// 10 AllSubscriptionTestEvents (5 per stream) each delivered once as the source fact...
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref evtCount) == 10,
 				2000,
-				$"evtCount: Expected {30}, Actual {Interlocked.Read(ref evtCount)} ");
+				$"evtCount: Expected {10}, Actual {Interlocked.Read(ref evtCount)} ");
+			// ...and once per index link ($ce- and $et-, 2 each) as ProjectedEvent copies = 20.
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref projectedCount) == 20,
+				2000,
+				$"projectedCount: Expected {20}, Actual {Interlocked.Read(ref projectedCount)} ");
 
 			sub.Dispose();
 			AssertEx.IsOrBecomesTrue(() => dropped, msg: "Failed to handle drop");

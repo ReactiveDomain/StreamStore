@@ -418,18 +418,41 @@ internal class ESDBConnectionWrapper(
 			eventData.Metadata,
 			eventData.IsJson ? "application/json" : "application/octet-stream");
 
-	private static RecordedEventRD ToRecordedEventRD(ResolvedEvent resolvedEvent) =>
-		// OriginalEventNumber is the position in the stream actually read (the link's number for a
-		// resolved $ce-/$et- projection read; the event's own number otherwise), which is what
-		// StreamReader/subscription position tracking expects. Data/type come from the resolved Event.
-		new(resolvedEvent.Event.EventStreamId, resolvedEvent.Event.EventId.ToGuid(),
+	private static RecordedEventRD ToRecordedEventRD(ResolvedEvent resolvedEvent) {
+		// CreatedEpoch is contractually milliseconds since the Unix epoch (matching EventStore.ClientAPI and
+		// ReactiveDomain.RecordedEvent). Created.Ticks would be 100 ns since year 0001 — wrong unit and origin.
+		var createdEpoch = ((DateTimeOffset)resolvedEvent.Event.Created).ToUnixTimeMilliseconds();
+
+		// A delivery via a resolved link ($ce-/$et-/$streams) is a projection-stream copy of a source event,
+		// not a distinct fact: $all with resolveLinkTos yields each event once as itself (Link is null) plus
+		// once per index link. Tag the copies as ProjectedEvent (mirroring MockStreamStoreConnection) so
+		// consumers can drop them; a plain RecordedEvent (Link is null) is the source fact.
+		if (resolvedEvent.Link is not null) {
+			return new ProjectedEvent(
+				resolvedEvent.Link.EventStreamId,             // the projection stream the copy came from
+				resolvedEvent.Event.EventNumber.ToInt64(),    // OriginalEventNumber: source stream position
+				resolvedEvent.Event.EventStreamId,
+				resolvedEvent.Event.EventId.ToGuid(),
+				resolvedEvent.OriginalEventNumber.ToInt64(),  // EventNumber: position within the projected stream
+				resolvedEvent.Event.EventType,
+				resolvedEvent.Event.Data.ToArray(),
+				resolvedEvent.Event.Metadata.ToArray(),
+				resolvedEvent.Event.ContentType == "application/json",
+				resolvedEvent.Event.Created,
+				createdEpoch);
+		}
+
+		// OriginalEventNumber is the position in the stream actually read (the event's own number when there
+		// is no link), which is what StreamReader/subscription position tracking expects.
+		return new RecordedEventRD(resolvedEvent.Event.EventStreamId, resolvedEvent.Event.EventId.ToGuid(),
 			resolvedEvent.OriginalEventNumber.ToInt64(),
 			resolvedEvent.Event.EventType,
 			resolvedEvent.Event.Data.ToArray(),
 			resolvedEvent.Event.Metadata.ToArray(),
 			resolvedEvent.Event.ContentType == "application/json",
 			resolvedEvent.Event.Created,
-			resolvedEvent.Event.Created.Ticks);
+			createdEpoch);
+	}
 
 	private static Position ToPosition(PositionRD position) =>
 		new((ulong)position.CommitPosition, (ulong)position.PreparePosition);

@@ -114,7 +114,7 @@ namespace ReactiveDomain.StreamStore {
 			var epochStart = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 			for (var i = 0; i < events.Length; i++) {
 				var created = DateTime.UtcNow;
-				var epochTime = (long)(created - epochStart).TotalSeconds;
+				var epochTime = (long)(created - epochStart).TotalMilliseconds;
 				var recordedEvent = new RecordedEvent(
 					stream,
 					events[i].EventId,
@@ -501,7 +501,7 @@ namespace ReactiveDomain.StreamStore {
 			var stream = GetOrCreateCategoryStream(@event, out var streamName);
 			var epochStart = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 			var created = DateTime.UtcNow;
-			var epochTime = (long)(created - epochStart).TotalSeconds;
+			var epochTime = (long)(created - epochStart).TotalMilliseconds;
 
 			var projectedEvent = new ProjectedEvent(
 					streamName,
@@ -543,7 +543,7 @@ namespace ReactiveDomain.StreamStore {
 			var stream = GetOrCreateEventTypeStream(@event, out var streamName);
 			var epochStart = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 			var created = DateTime.UtcNow;
-			var epochTime = (long)(created - epochStart).TotalSeconds;
+			var epochTime = (long)(created - epochStart).TotalMilliseconds;
 
 			var projectedEvent = new ProjectedEvent(
 				streamName,
