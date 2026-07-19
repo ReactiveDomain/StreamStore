@@ -98,15 +98,25 @@ lanes need external servers — left to CI.
 **Validation:** Sqlite lane 45/45, LocalDataStore lane 45/45 (Debug, in-proc). Removing the no-op
 per-call credentials is safe today — no StreamStore host validates auth yet (that's #19).
 
-### #19 — host: server-side bearer validation
-- [ ] Phase 1: server gRPC interceptor/middleware reads `Constants.Authorization`,
-      rejects absent/invalid with `UNAUTHENTICATED`, behind a config switch that defaults
-      to open (preserving current local-sidecar behavior explicitly).
-- [ ] Phase 1: add a conformance/API lane that runs the suite against a token-requiring
-      host using #18's client half.
+### #19 — host: server-side bearer validation  ✅ phase 1 landed on branch; phase 2 blocked
+- [x] Phase 1: added `src/Grpc/BearerValidationInterceptor.cs` — a server interceptor reading
+      `Constants.Headers.Authorization` and requiring `Bearer <token>` on every call (all four handler
+      kinds), rejecting absent/mismatched with `UNAUTHENTICATED`. Shared-secret gate; deliberately not a
+      real token format (that's phase 2).
+- [x] Phase 1: config switch via `STREAMSTORE_AUTH_TOKEN` in the host `Program.cs` — set → required,
+      unset → open (historical behavior, now explicit); startup log reports `auth=open|bearer-required`.
+      `GrpcTestServer.Build` gained an `expectedToken` param for the same wiring.
+- [x] Phase 1 verification — chose a focused **end-to-end** test over a full duplicate conformance lane:
+      `BearerAuthEndToEndTests` builds a token-requiring Sqlite host and asserts a correct-token wrapper
+      reads successfully while no-token and wrong-token wrappers are rejected. This also **closes #18's
+      wire-verification gap** (proves the client interceptor's header reaches and is read by the server
+      over the no-cert-verify transport). *A full suite-against-token-host lane would mostly re-test
+      backend behavior with a token attached — low marginal value; noted rather than built.*
 - [ ] Phase 2 (BLOCKED on hosted zero-trust token-format decision): real token validation
       (issuer/key) and partition-claim checks against the `streamstore-partition` header.
       Do not invent a token format ahead of that decision.
+
+**Validation:** Sqlite lane 46/46, LocalDataStore lane 46/46 (Debug, in-proc). Host project builds.
 
 ### #13 — KurrentDB basic username/password (independent)
 - [ ] Thread per-connection username/password (or credentials object) into
