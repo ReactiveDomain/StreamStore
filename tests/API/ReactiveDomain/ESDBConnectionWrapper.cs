@@ -62,11 +62,48 @@ internal class ESDBConnectionWrapper(
 
 	public string ConnectionName { get; } = connectionName;
 
-	public void Dispose() => _client.Dispose();
+	private readonly HashSet<IDisposable> _subscriptions = new();
+	private readonly object _subscriptionsLock = new();
+	private int _disposed;
+
+	// Register a live subscription so Close()/Dispose() can tear it down in bulk (#21), and hand back an
+	// idempotent, exception-safe disposable. The caller disposing it and a connection-wide Close()/Dispose()
+	// both route through the same idempotent teardown.
+	private IDisposable TrackSubscription(CancellationTokenSource cts) {
+		var subscription = new SubscriptionDisposable(this, cts);
+		lock (_subscriptionsLock) {
+			_subscriptions.Add(subscription);
+		}
+		return subscription;
+	}
+
+	private void Unregister(IDisposable subscription) {
+		lock (_subscriptionsLock) {
+			_subscriptions.Remove(subscription);
+		}
+	}
+
+	public void Dispose() {
+		if (Interlocked.Exchange(ref _disposed, 1) != 0) {
+			return;
+		}
+		Close();
+		_client.Dispose();
+	}
 
 	public void Connect() { }
 
-	public void Close() { }
+	// Proactively cancel every outstanding subscription. Snapshot under the lock, then dispose outside it —
+	// each SubscriptionDisposable.Dispose() calls back into Unregister, which takes the same lock.
+	public void Close() {
+		IDisposable[] outstanding;
+		lock (_subscriptionsLock) {
+			outstanding = [.. _subscriptions];
+		}
+		foreach (var subscription in outstanding) {
+			subscription.Dispose();
+		}
+	}
 
 	public WriteResult AppendToStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null,
 		params EventDataRD[] events) {
@@ -248,11 +285,7 @@ internal class ESDBConnectionWrapper(
 				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
 		}
 
-		return new Disposer(() => {
-			cts.Cancel();
-			cts.Dispose();
-			return Unit.Default;
-		});
+		return TrackSubscription(cts);
 	}
 
 	public IDisposable SubscribeToStreamFrom(string stream, long? lastCheckpoint, CatchUpSubscriptionSettings settings,
@@ -306,11 +339,7 @@ internal class ESDBConnectionWrapper(
 				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
 		}
 
-		return new Disposer(() => {
-			cts.Cancel();
-			cts.Dispose();
-			return Unit.Default;
-		});
+		return TrackSubscription(cts);
 	}
 
 	public IDisposable SubscribeToAll(Action<RecordedEventRD> eventAppeared,
@@ -351,11 +380,7 @@ internal class ESDBConnectionWrapper(
 				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
 		}
 
-		return new Disposer(() => {
-			cts.Cancel();
-			cts.Dispose();
-			return Unit.Default;
-		});
+		return TrackSubscription(cts);
 	}
 
 	public IDisposable SubscribeToAllFrom(PositionRD from, Action<RecordedEventRD> eventAppeared,
@@ -406,11 +431,7 @@ internal class ESDBConnectionWrapper(
 				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
 		}
 
-		return new Disposer(() => {
-			cts.Cancel();
-			cts.Dispose();
-			return Unit.Default;
-		});
+		return TrackSubscription(cts);
 	}
 
 	private static readonly TimeSpan EstablishTimeout = TimeSpan.FromSeconds(30);
@@ -510,6 +531,32 @@ internal class ESDBConnectionWrapper(
 			>= 0L => StreamState.StreamRevision((ulong)expectedVersion),
 			_ => throw new UnreachableException()
 		};
+	}
+
+	// One subscription's teardown: idempotent and exception-safe (#21). Cancels the pump's CancellationToken
+	// and unregisters from the connection. A second Dispose() — e.g. the caller disposing after a connection
+	// Close()/Dispose() already tore it down — is a no-op, and a CTS already disposed on another path never
+	// surfaces ObjectDisposedException from Cancel()/Dispose().
+	private sealed class SubscriptionDisposable(ESDBConnectionWrapper connection, CancellationTokenSource cts)
+		: IDisposable {
+		private int _disposed;
+
+		public void Dispose() {
+			if (Interlocked.Exchange(ref _disposed, 1) != 0) {
+				return;
+			}
+			try {
+				cts.Cancel();
+			} catch (ObjectDisposedException) {
+				// CTS already disposed on another teardown path — cancellation is moot.
+			}
+			try {
+				cts.Dispose();
+			} catch (ObjectDisposedException) {
+				// Already disposed; dispose is idempotent.
+			}
+			connection.Unregister(this);
+		}
 	}
 
 }

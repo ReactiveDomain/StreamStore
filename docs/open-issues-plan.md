@@ -63,15 +63,21 @@ lanes need external servers — left to CI.
 
 **Validation:** Sqlite lane 40/40, LocalDataStore lane 40/40 (Debug, in-proc).
 
-### PR C — disposal lifecycle (#21)
-- [ ] Track live subscriptions in the connection.
-- [ ] Dispose tracked subscriptions on `Close()` and `Dispose()`.
-- [ ] Make the per-subscription `Disposer` idempotent; swallow `ObjectDisposedException`
-      on double cancel/dispose. Port the tracked-list + `SubscriptionDisposable` pattern
-      from the bespoke downstream adapter.
-- [ ] Add a test: repeated `Dispose()`/`Close()` is safe; outstanding subscriptions are
-      cancelled on connection teardown.
+### PR C — disposal lifecycle (#21)  ✅ code+tests landed on branch; in-proc lanes green
+- [x] Track live subscriptions in the connection (`HashSet<IDisposable>` + lock).
+- [x] Dispose tracked subscriptions on `Close()` and `Dispose()` (snapshot-then-dispose; `Dispose`
+      guarded by an `Interlocked` `_disposed` flag so it's idempotent and runs `Close()` first).
+- [x] Added a nested idempotent `SubscriptionDisposable` (Interlocked guard; swallows
+      `ObjectDisposedException` on double `Cancel()`/`Dispose()`); the four `Subscribe*` returns now
+      route through `TrackSubscription(cts)` instead of the old bare `Disposer`.
+- [x] Added `StreamStoreDisposalTests`: subscription double-dispose is a no-op (one drop, no
+      `ObjectDisposedException`); `Close()` disposes outstanding subscriptions; `Close()`/`Dispose()`
+      twice is safe. Refactored the fixture to expose `CreateConnection(name)` so these use a
+      throwaway connection (never the shared one). Passes on both backends — LocalDataStore's
+      `DataStore` already tracked/disposed subscriptions, so no skip needed.
 - [ ] Mirror PR C to the frontend copy; run the conformance suite green.
+
+**Validation:** Sqlite lane 43/43, LocalDataStore lane 43/43 (Debug, in-proc). **Tier 1 complete.**
 
 ---
 

@@ -18,41 +18,52 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 	public UserCredentials AdminCredentials { get; } = new("admin", "changeit");
 
 	public async Task InitializeAsync() {
+		// Prime the shared in-proc gRPC host (a no-op for LocalDataStore) so CreateConnection can run
+		// synchronously afterwards, then build the shared fixture connection through the same factory.
+		if (StorageTarget.Backend == StorageBackend.Postgres && !StorageTarget.UseLocalDataStore &&
+			!StorageTarget.UseExternalKurrentDb) {
+			await PostgresSharedGrpcHost.EnsureStartedAsync();
+		} else if (!StorageTarget.UseLocalDataStore && !StorageTarget.UseExternalKurrentDb) {
+			await SqliteSharedGrpcHost.EnsureStartedAsync();
+		}
+
+		_connection = CreateConnection("WebDbFixture");
+		WarmUp(_connection);
+	}
+
+	// Build an independent IStreamStoreConnection for the active backend. Used for the shared fixture
+	// connection and by tests that need a throwaway connection they can Close()/Dispose() without tearing
+	// down the shared one. The in-proc gRPC host is already started by InitializeAsync, so this is synchronous.
+	public IStreamStoreConnection CreateConnection(string name) {
 		if (StorageTarget.UseLocalDataStore) {
 			// The LocalDataStore (ReactiveDomain.StreamStore.DataStore) implements IStreamStoreConnection
 			// directly and in-process, so there is no gRPC host or web DB to point at — exercise it raw.
-			var dataStore = new DataStore("WebDbFixture");
+			var dataStore = new DataStore(name);
 			dataStore.Connect();
-			_connection = dataStore;
-		} else if (StorageTarget.UseExternalKurrentDb) {
+			return dataStore;
+		}
+
+		if (StorageTarget.UseExternalKurrentDb) {
 			var connectionString = KurrentDbConnection.Require();
-			_connection = new ESDBConnectionWrapper(
-				"WebDbFixture",
-				new Uri(connectionString),
-				bearerToken: null,
-				NullLogger.Instance);
-		} else if (StorageTarget.Backend == StorageBackend.Postgres) {
-			var shared = await PostgresSharedGrpcHost.EnsureStartedAsync();
+			return new ESDBConnectionWrapper(name, new Uri(connectionString), bearerToken: null, NullLogger.Instance);
+		}
+
+		if (StorageTarget.Backend == StorageBackend.Postgres) {
+			var shared = PostgresSharedGrpcHost.EnsureStartedAsync().GetAwaiter().GetResult();
 			// Optional: run the whole conformance suite bound to a partition. Every conformance stream uses the
 			// "UnitTest" prefix (PrefixedCamelCaseStreamNameBuilder), so STREAMSTORE_TEST_PARTITION=unittest makes
 			// every test route to that dedicated schema; unset leaves it on the default `public` schema.
 			var partition = Environment.GetEnvironmentVariable("STREAMSTORE_TEST_PARTITION");
-			_connection = new ESDBConnectionWrapper(
-				"WebDbFixture",
+			return new ESDBConnectionWrapper(name,
 				new Uri($"esdb://localhost:{shared.Port}/?tlsVerifyCert=false"),
-				bearerToken: null,
-				NullLogger.Instance,
+				bearerToken: null, NullLogger.Instance,
 				string.IsNullOrWhiteSpace(partition) ? null : partition);
-		} else {
-			var shared = await SqliteSharedGrpcHost.EnsureStartedAsync();
-			_connection = new ESDBConnectionWrapper(
-				"WebDbFixture",
-				new Uri($"esdb://localhost:{shared.Port}/?tlsVerifyCert=false"),
-				bearerToken: null,
-				NullLogger.Instance);
 		}
 
-		WarmUp(_connection);
+		var sqlite = SqliteSharedGrpcHost.EnsureStartedAsync().GetAwaiter().GetResult();
+		return new ESDBConnectionWrapper(name,
+			new Uri($"esdb://localhost:{sqlite.Port}/?tlsVerifyCert=false"),
+			bearerToken: null, NullLogger.Instance);
 	}
 
 	// The shared connection cold-starts its HTTP/2 channel on first use; the first calls can race and fail
