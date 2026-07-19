@@ -11,6 +11,7 @@
 
 using System.Diagnostics;
 using System.Reactive;
+using Grpc.Core.Interceptors;
 using KurrentDB.Client;
 using Microsoft.Extensions.Logging;
 using ReactiveDomain.StreamStore.Grpc;
@@ -41,24 +42,33 @@ internal class ESDBConnectionWrapper(
 	ILogger logger,
 	string? partition = null)
 	: IStreamStoreConnection {
-	private readonly KurrentDBClient _client = CreateClient(connectionString, partition);
+	private readonly KurrentDBClient _client = CreateClient(connectionString, bearerToken, partition);
 
-	private static KurrentDBClient CreateClient(Uri connectionString, string? partition) {
+	private static KurrentDBClient CreateClient(Uri connectionString, string? bearerToken, string? partition) {
 		var settings = KurrentDBClientSettings.Create(connectionString.ToString());
 		// Large single-transaction appends/reads (e.g. CanHandleLargeNumberOfEventsInOneTransaction at 50k
 		// events) legitimately take many seconds on the shared host; give operations generous bounded headroom
 		// so they don't trip the default operation deadline under load.
 		settings.DefaultDeadline = TimeSpan.FromMinutes(2);
-		// A partition-bound connection stamps the streamstore-partition header on every call, routing all of its
-		// reads/writes to a dedicated Postgres schema.
+
+		// Connection-wide interceptors. The bearer token MUST ride an interceptor, not per-call KurrentDB
+		// UserCredentials: the .NET gRPC client drops per-call credentials on insecure (h2c) channels, and
+		// every StreamStore host deployment is h2c, so a per-call token would silently never reach the wire
+		// (#18). A partition-bound connection likewise stamps the streamstore-partition header on every call,
+		// routing its reads/writes to a dedicated Postgres schema.
+		var interceptors = new List<Interceptor>();
+		if (bearerToken is not null) {
+			interceptors.Add(new BearerTokenInterceptor(bearerToken));
+		}
 		if (partition is not null) {
-			settings.Interceptors = [new PartitionInterceptor(partition)];
+			interceptors.Add(new PartitionInterceptor(partition));
+		}
+		if (interceptors.Count > 0) {
+			settings.Interceptors = interceptors;
 		}
 
 		return new KurrentDBClient(settings);
 	}
-
-	private readonly UserCredentials? _userCredentials = bearerToken is null ? null : new UserCredentials(bearerToken);
 
 	public string ConnectionName { get; } = connectionName;
 
@@ -110,8 +120,7 @@ internal class ESDBConnectionWrapper(
 		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
 		IWriteResult result;
 		try {
-			result = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), events.Select(ToEventData),
-				userCredentials: _userCredentials).GetAwaiter().GetResult();
+			result = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), events.Select(ToEventData)).GetAwaiter().GetResult();
 		} catch (WrongExpectedVersionException ex) {
 			// The client throws on a version conflict by default (ThrowOnAppendFailure); translate to
 			// ReactiveDomain's exception so callers (e.g. StreamStoreRepository) see the contract type.
@@ -136,7 +145,7 @@ internal class ESDBConnectionWrapper(
 		var lastEventNumber = -1L;
 		var notFound = false;
 		foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new StreamPosition((ulong)start),
-						 count, resolveLinkTos: true, userCredentials: _userCredentials).Messages
+						 count, resolveLinkTos: true).Messages
 					 .ToBlockingEnumerable()) {
 			switch (message) {
 				case StreamMessage.NotFound:
@@ -189,7 +198,7 @@ internal class ESDBConnectionWrapper(
 		var lastEventNumber = -1L;
 		var notFound = false;
 		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, from,
-						 count, resolveLinkTos: true, userCredentials: _userCredentials).Messages
+						 count, resolveLinkTos: true).Messages
 					 .ToBlockingEnumerable()) {
 			switch (message) {
 				case StreamMessage.NotFound:
@@ -231,7 +240,7 @@ internal class ESDBConnectionWrapper(
 	// (end-of-stream) read correct slice metadata and to distinguish it from a missing stream.
 	private long? TryGetLastEventNumber(string stream) {
 		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End, 1,
-						 resolveLinkTos: false, userCredentials: _userCredentials).Messages.ToBlockingEnumerable()) {
+						 resolveLinkTos: false).Messages.ToBlockingEnumerable()) {
 			switch (message) {
 				case StreamMessage.NotFound:
 					return null;
@@ -252,8 +261,7 @@ internal class ESDBConnectionWrapper(
 			try {
 				// resolveLinkTos:true so subscriptions to $ce-/$et- projection streams deliver the resolved
 				// source events (what read models consume), not raw link records.
-				await foreach (var message in _client.SubscribeToStream(stream, FromStream.End, resolveLinkTos: true,
-									   userCredentials: _userCredentials, cancellationToken: cts.Token)
+				await foreach (var message in _client.SubscribeToStream(stream, FromStream.End, resolveLinkTos: true, cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					if (message is not StreamMessage.Event(var resolvedEvent)) {
@@ -301,7 +309,7 @@ internal class ESDBConnectionWrapper(
 										   ? FromStream.After(new StreamPosition((ulong)lastCheckpoint))
 										   : FromStream.Start,
 									   resolveLinkTos: true, // resolve $ce-/$et- links to source events for read models
-									   userCredentials: _userCredentials, cancellationToken: cts.Token)
+									   cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					switch (message) {
@@ -349,8 +357,7 @@ internal class ESDBConnectionWrapper(
 		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		_ = Task.Run(async () => {
 			try {
-				await foreach (var message in _client.SubscribeToAll(FromAll.End, resolveLinkTos,
-									   userCredentials: _userCredentials, cancellationToken: cts.Token)
+				await foreach (var message in _client.SubscribeToAll(FromAll.End, resolveLinkTos, cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					if (message is not StreamMessage.Event(var resolvedEvent))
@@ -392,8 +399,7 @@ internal class ESDBConnectionWrapper(
 		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		_ = Task.Run(async () => {
 			try {
-				await foreach (var message in _client.SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos,
-									   userCredentials: _userCredentials, cancellationToken: cts.Token)
+				await foreach (var message in _client.SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos, cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					switch (message) {
@@ -454,8 +460,7 @@ internal class ESDBConnectionWrapper(
 
 	public void DeleteStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null) {
 		try {
-			_client.DeleteAsync(stream, ToStreamState(expectedVersion),
-					userCredentials: _userCredentials)
+			_client.DeleteAsync(stream, ToStreamState(expectedVersion))
 				.GetAwaiter().GetResult();
 		} catch (WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
@@ -465,8 +470,7 @@ internal class ESDBConnectionWrapper(
 
 	public void HardDeleteStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null) {
 		try {
-			_client.TombstoneAsync(stream, ToStreamState(expectedVersion),
-					userCredentials: _userCredentials)
+			_client.TombstoneAsync(stream, ToStreamState(expectedVersion))
 				.GetAwaiter().GetResult();
 		} catch (WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,

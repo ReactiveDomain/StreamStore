@@ -83,12 +83,20 @@ lanes need external servers — left to CI.
 
 ## Tier 2 — authentication
 
-### #18 — client: bearer token dropped on h2c (do first)
-- [ ] Replace the per-call `UserCredentials` path in `ESDBConnectionWrapper` with a
-      connection-wide `BearerTokenInterceptor` stamping `authorization: Bearer <token>`
-      (mirror of `PartitionInterceptor`). Port from Shoebox `BearerTokenInterceptor.cs`.
-- [ ] Add a wire-level pass-through test (Shoebox `BearerTokenPassThroughTests` shape):
-      recording handler asserts the header arrives on every call over the insecure transport.
+### #18 — client: bearer token dropped on h2c (do first)  ✅ code+tests landed on branch
+- [x] Added `src/Grpc/BearerTokenInterceptor.cs` (mirror of `PartitionInterceptor`) stamping
+      `authorization: Bearer <token>` connection-wide via `Constants.Headers.Authorization`.
+- [x] `ESDBConnectionWrapper.CreateClient` now installs the interceptor (alongside the partition
+      one) and the per-call `UserCredentials` path is removed — all `userCredentials:` args stripped
+      from the 10 client calls, and the `bearerToken → UserCredentials` field deleted.
+- [x] `BearerTokenInterceptorTests`: stamps the header on a call; does not overwrite a preset
+      `authorization` header. (Pins the interceptor mechanism directly.)
+- [ ] *End-to-end wire verification (header actually arrives server-side over h2c) lands with #19's
+      token-requiring host lane — the server doesn't read the header yet, so there's nothing to
+      assert against here.* Left as a #19 deliverable rather than a duplicate half-test now.
+
+**Validation:** Sqlite lane 45/45, LocalDataStore lane 45/45 (Debug, in-proc). Removing the no-op
+per-call credentials is safe today — no StreamStore host validates auth yet (that's #19).
 
 ### #19 — host: server-side bearer validation
 - [ ] Phase 1: server gRPC interceptor/middleware reads `Constants.Authorization`,
