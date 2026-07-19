@@ -137,14 +137,22 @@ phase 2, blocked on the token-format decision).
 
 ## Tier 3 — capability & performance
 
-### #10 — SQLite append throughput (highest downstream value)
-- [ ] Build/adopt a measurement harness; capture the Shoebox seed-gate baseline
-      (~1.17 ms/append; adventure-services seed 10.2s vs 5.0s in-memory).
-- [ ] Try group-commit/coalescing across queued appends in the write loop (server-only,
-      cheapest); measure delta.
-- [ ] If insufficient: add a client- or server-side append pipeline/batch API; measure.
-- [ ] If still insufficient: add an opt-in relaxed-durability mode for re-derivable bulk
-      loads; measure. Report before/after seed numbers on the issue.
+### #10 — SQLite append throughput (highest downstream value)  🔬 investigated; implementation deferred
+- [x] Baseline captured on this machine via the existing `write_sweep` benchmark: **batch=1 = 1,646
+      appends/s ≈ 0.61 ms/append**; events/s flatlines ~3,500–3,800 for batch ≥ 10 (engine insert/commit-bound,
+      not round-trip-bound). Full analysis + write-path structure in [append-throughput-plan.md](append-throughput-plan.md).
+- [ ] **Blocked on a decision, not on code:** the right lever depends on whether the seed loader is
+      *concurrent* (→ group-commit, savepoint-isolated, high write-path risk) or *sequential* (→ a new
+      multi-stream batch append API). Group-commit buys ~nothing for a sequential loader (capacity-1 channel
+      has no queue to coalesce). **Recommendation: instrument the real seed workload first**, then implement
+      the matching lever as a deliberate, reviewed change — not a blind autonomous edit (this is the storage
+      write path of an event store; a bug corrupts streams).
+- [ ] relaxed-durability opt-in (`synchronous=OFF` for re-derivable bulk loads): cheap stopgap, but modest in
+      WAL+NORMAL where the fsync is already deferred — unlikely to be the real win.
+
+> **Tier 3 note.** #10 (implementation), #12, and #11 are all substantial storage-engine changes with high
+> blast radius. They are scoped here but should be implemented deliberately (measured for #10, reviewed for
+> all three) rather than blind-landed in an unattended loop. The autonomous loop stopped here for that reason.
 
 ### #12 — server-side event filtering (needs #9 landed)
 - [ ] Add a server-side filter to subscriptions and catch-up reads: by event type
