@@ -43,7 +43,7 @@ internal class ESDBConnectionWrapper(
 	string? partition = null,
 	string? username = null,
 	string? password = null)
-	: IStreamStoreConnection {
+	: IStreamStoreConnectionV2 {
 	private readonly KurrentDBClient _client =
 		CreateClient(connectionString, bearerToken, username, password, partition);
 
@@ -445,6 +445,72 @@ internal class ESDBConnectionWrapper(
 
 		return TrackSubscription(cts);
 	}
+
+	// #12: catch-up $all subscription with a server-side filter. Maps the backend-neutral StreamStoreEventFilter
+	// to a KurrentDB IEventFilter so only matching events cross the wire, and surfaces server checkpoints so a
+	// position-tracking caller can resume without re-scanning a filtered gap. Otherwise identical to
+	// SubscribeToAllFrom (same establishment / drop / stop-on-throw contract).
+	public IDisposable SubscribeToAllFiltered(PositionRD from, Action<RecordedEventRD> eventAppeared,
+		StreamStoreEventFilter filter, Action? liveProcessingStarted = null,
+		Action<PositionRD>? checkpointReached = null,
+		Action<SubscriptionDropReasonRD, Exception>? subscriptionDropped = null, bool resolveLinkTos = false) {
+		var cts = new CancellationTokenSource();
+		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var clientFilter = ToClientFilter(filter);
+		_ = Task.Run(async () => {
+			try {
+				await foreach (var message in _client
+								   .SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos,
+									   new SubscriptionFilterOptions(clientFilter), cancellationToken: cts.Token)
+								   .Messages.WithCancellation(cts.Token)) {
+					established.TrySetResult();
+					switch (message) {
+						case StreamMessage.CaughtUp:
+							liveProcessingStarted?.Invoke();
+							continue;
+						case StreamMessage.AllStreamCheckpointReached(var position):
+							checkpointReached?.Invoke(FromPosition(position));
+							continue;
+						case StreamMessage.Event(var resolvedEvent):
+							try {
+								eventAppeared(ToRecordedEventRD(resolvedEvent));
+								continue;
+							} catch (Exception ex) {
+								logger.LogTrace(ex, "An error occurred in the eventAppeared callback");
+								subscriptionDropped?.Invoke(SubscriptionDropReasonRD.SubscribingError, ex);
+								return;
+							}
+					}
+				}
+			} catch (OperationCanceledException ex) {
+				established.TrySetResult();
+				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.UserInitiated, ex);
+			} catch (Exception ex) {
+				established.TrySetException(ex);
+				logger.LogTrace(ex, "An error occurred in subscription callback");
+				subscriptionDropped?.Invoke(SubscriptionDropReasonRD.ServerError, ex);
+			}
+		}, cts.Token);
+		if (AwaitEstablished(established.Task, EstablishTimeout) == EstablishOutcome.TimedOut) {
+			cts.Cancel();
+			throw new TimeoutException(
+				$"Subscription was not established within {EstablishTimeout.TotalSeconds:0} seconds.");
+		}
+
+		return TrackSubscription(cts);
+	}
+
+	private static IEventFilter ToClientFilter(StreamStoreEventFilter filter) => filter.Kind switch {
+		StreamStoreEventFilter.FilterKind.ExcludeSystemEvents => KurrentDB.Client.EventTypeFilter.ExcludeSystemEvents(),
+		StreamStoreEventFilter.FilterKind.EventTypePrefix => KurrentDB.Client.EventTypeFilter.Prefix(filter.Prefixes.ToArray()),
+		StreamStoreEventFilter.FilterKind.EventTypeRegex => KurrentDB.Client.EventTypeFilter.RegularExpression(filter.Regex!),
+		StreamStoreEventFilter.FilterKind.StreamPrefix => StreamFilter.Prefix(filter.Prefixes.ToArray()),
+		StreamStoreEventFilter.FilterKind.StreamRegex => StreamFilter.RegularExpression(filter.Regex!),
+		_ => throw new ArgumentOutOfRangeException(nameof(filter))
+	};
+
+	private static PositionRD FromPosition(Position position) =>
+		new((long)position.CommitPosition, (long)position.PreparePosition);
 
 	private static readonly TimeSpan EstablishTimeout = TimeSpan.FromSeconds(30);
 
