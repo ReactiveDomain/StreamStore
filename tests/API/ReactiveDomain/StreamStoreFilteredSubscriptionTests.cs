@@ -59,4 +59,33 @@ public class StreamStoreFilteredSubscriptionTests {
 		Assert.True(systemLeaks.IsEmpty,
 			$"filtered $all leaked {systemLeaks.Count} system/link event(s): {string.Join(", ", systemLeaks)}");
 	}
+
+	[Fact]
+	public void subscribe_to_all_filtered_null_is_the_unfiltered_optout() {
+		if (_fixture.Connection is not IStreamStoreConnectionV2 conn) {
+			return;
+		}
+
+		// One domain event materializes $ce-/$et- link copies. On the exclude-system default those are dropped;
+		// with filter:null + resolveLinkTos:true they come back as ProjectedEvent — proving the opt-out restores
+		// the raw $all that the default now hides.
+		var domainType = $"OptOutEvent_{Guid.NewGuid():N}";
+		var stream = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+		conn.AppendToStream(stream, ExpectedVersion.Any, null,
+			new EventData(Guid.NewGuid(), domainType, true, "{}"u8.ToArray(), Array.Empty<byte>()));
+
+		var sawProjected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		using var sub = conn.SubscribeToAllFiltered(
+			Position.Start,
+			evt => {
+				if (evt is ProjectedEvent) {
+					sawProjected.TrySetResult(true);
+				}
+			},
+			filter: null,
+			resolveLinkTos: true);
+
+		Assert.True(sawProjected.Task.Wait(TimeSpan.FromSeconds(10)),
+			$"unfiltered opt-out delivered no ProjectedEvent copies on {conn.ConnectionName}");
+	}
 }

@@ -171,14 +171,13 @@ public class StreamStoreSubscriptionTests {
 				conn.TryConfirmStream(stream, 5);
 			}
 			Assert.False(dropped);
-			// 10 AllSubscriptionTestEvents (5 per stream) each delivered once as the source fact...
+			// #12: the default $all now excludes system events + link records, so each of the 10
+			// AllSubscriptionTestEvents (5 per stream) arrives exactly once as the domain fact...
 			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref evtCount) == 10,
 				2000,
 				$"evtCount: Expected {10}, Actual {Interlocked.Read(ref evtCount)} ");
-			// ...and once per index link ($ce- and $et-, 2 each) as ProjectedEvent copies = 20.
-			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref projectedCount) == 20,
-				2000,
-				$"projectedCount: Expected {20}, Actual {Interlocked.Read(ref projectedCount)} ");
+			// ...and its $ce-/$et- copies never cross the wire (no ProjectedEvent deliveries).
+			Assert.Equal(0, Interlocked.Read(ref projectedCount));
 
 			sub.Dispose();
 			AssertEx.IsOrBecomesTrue(() => dropped, msg: "Failed to handle drop");

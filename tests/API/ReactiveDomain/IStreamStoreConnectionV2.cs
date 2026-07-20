@@ -13,10 +13,12 @@ public interface IStreamStoreConnectionV2 : IStreamStoreConnection {
 	// A catch-up $all subscription with a server-side filter. `checkpointReached` surfaces the server's
 	// periodic position even across spans where nothing matches, so a caller that persists positions can
 	// resume without re-scanning the filtered gap; read models that replay from the start can ignore it.
+	// A null `filter` means no server-side filter — the truly-unfiltered $all (system events and link records
+	// included), the opt-out from the exclude-system default that SubscribeToAll/SubscribeToAllFrom now apply.
 	IDisposable SubscribeToAllFiltered(
 		Position from,
 		Action<RecordedEvent> eventAppeared,
-		StreamStoreEventFilter filter,
+		StreamStoreEventFilter? filter,
 		Action? liveProcessingStarted = null,
 		Action<Position>? checkpointReached = null,
 		Action<SubscriptionDropReason, Exception>? subscriptionDropped = null,

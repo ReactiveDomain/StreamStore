@@ -363,7 +363,9 @@ internal class ESDBConnectionWrapper(
 		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		_ = Task.Run(async () => {
 			try {
-				await foreach (var message in _client.SubscribeToAll(FromAll.End, resolveLinkTos, cancellationToken: cts.Token)
+				await foreach (var message in _client
+								   .SubscribeToAll(FromAll.End, resolveLinkTos: false, ExcludeSystemEventsOptions(),
+									   cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					if (message is not StreamMessage.Event(var resolvedEvent))
@@ -405,7 +407,9 @@ internal class ESDBConnectionWrapper(
 		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		_ = Task.Run(async () => {
 			try {
-				await foreach (var message in _client.SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos, cancellationToken: cts.Token)
+				await foreach (var message in _client
+								   .SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos: false,
+									   ExcludeSystemEventsOptions(), cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					switch (message) {
@@ -451,17 +455,18 @@ internal class ESDBConnectionWrapper(
 	// position-tracking caller can resume without re-scanning a filtered gap. Otherwise identical to
 	// SubscribeToAllFrom (same establishment / drop / stop-on-throw contract).
 	public IDisposable SubscribeToAllFiltered(PositionRD from, Action<RecordedEventRD> eventAppeared,
-		StreamStoreEventFilter filter, Action? liveProcessingStarted = null,
+		StreamStoreEventFilter? filter, Action? liveProcessingStarted = null,
 		Action<PositionRD>? checkpointReached = null,
 		Action<SubscriptionDropReasonRD, Exception>? subscriptionDropped = null, bool resolveLinkTos = false) {
 		var cts = new CancellationTokenSource();
 		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-		var clientFilter = ToClientFilter(filter);
+		// A null filter is the unfiltered opt-out: no SubscriptionFilterOptions => the raw $all.
+		var filterOptions = filter is null ? null : new SubscriptionFilterOptions(ToClientFilter(filter));
 		_ = Task.Run(async () => {
 			try {
 				await foreach (var message in _client
 								   .SubscribeToAll(FromAll.After(ToPosition(from)), resolveLinkTos,
-									   new SubscriptionFilterOptions(clientFilter), cancellationToken: cts.Token)
+									   filterOptions, cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
 					switch (message) {
@@ -499,6 +504,14 @@ internal class ESDBConnectionWrapper(
 
 		return TrackSubscription(cts);
 	}
+
+	// The default $all view is domain events only: system events and link records ($ce-/$et-/$streams) are
+	// excluded on the host, so a read model doesn't pull the copies it would drop client-side (#12 goal 1).
+	// resolveLinkTos is moot for this view — a domain-only $all has no link records to resolve — so
+	// SubscribeToAll/SubscribeToAllFrom force resolveLinkTos:false. Opt into the raw, unfiltered $all (system
+	// events and link copies included) via SubscribeToAllFiltered(filter: null).
+	private static SubscriptionFilterOptions ExcludeSystemEventsOptions() =>
+		new(KurrentDB.Client.EventTypeFilter.ExcludeSystemEvents());
 
 	private static IEventFilter ToClientFilter(StreamStoreEventFilter filter) => filter.Kind switch {
 		StreamStoreEventFilter.FilterKind.ExcludeSystemEvents => KurrentDB.Client.EventTypeFilter.ExcludeSystemEvents(),

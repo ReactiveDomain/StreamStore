@@ -414,11 +414,20 @@ namespace ReactiveDomain.StreamStore {
 				}
 			}
 
-			for (int i = 0; i < _allStream.Count; i++) {
-				eventAppeared(_allStream[i]);
+			// #12: the default $all view is domain events only — projection-stream copies (ProjectedEvent) and
+			// system events ($-typed) are excluded, matching the ESDB wrapper, so read models replay only the
+			// events they would keep. Wrap the caller's handler once and use it for catch-up and live delivery.
+			void DomainOnly(RecordedEvent e) {
+				if (e is not ProjectedEvent && !e.EventType.StartsWith('$')) {
+					eventAppeared(e);
+				}
 			}
 
-			var subscription = new AllStreamSubscription(current, subscriptionDropped, eventAppeared);
+			for (int i = 0; i < _allStream.Count; i++) {
+				DomainOnly(_allStream[i]);
+			}
+
+			var subscription = new AllStreamSubscription(current, subscriptionDropped, DomainOnly);
 			subscription.BusSubscription = _inboundEventBus.Subscribe(subscription);
 			_subscriptions.Add(subscription);
 			liveProcessingStarted?.Invoke();
