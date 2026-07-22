@@ -177,15 +177,21 @@ phase 2, blocked on the token-format decision).
       re-deliver); filter expressible through `IConfiguredConnection`/the gRPC contract.
 - [ ] Confirm filtered results compose with #9's dedup (link copies still tagged).
 
-### #11 — scavenge / compaction (most isolable; can go last)
-- [ ] Add a per-database scavenge/compaction op reclaiming (a) superseded events under
-      last-wins streams / below a truncation point, and (b) hard-deleted-stream events.
-- [ ] Support a per-stream keep-last-N / truncate-before marker so snapshot streams
-      compact to their tail while aggregate streams are untouched.
-- [ ] Safe online, or documented offline/maintenance mode; must not corrupt in-flight
-      reads/appends. Verify `$all`/category projections and stream tails stay correct
-      after scavenge.
-- [ ] Report space reclaimed (file size / event count before-after).
+### #11 — scavenge / compaction  ✅ phase 1 landed on branch; phases 2-3 scoped
+Full design + safety invariant in [scavenge-plan.md](scavenge-plan.md). Key insight: logical
+truncation already exists (the read path gates on a visibility floor from `truncate_before` /
+`max_count`), so scavenge only ever deletes rows that are *already invisible* — safe by construction.
+- [x] **Phase 1: reclamation core, online-safe.** `Streams.ScavengeAsync` reclaims below-floor
+      events, soft/hard-deleted-stream events, and the `$ce-`/`$et-` links they orphan, in one write
+      transaction routed through the serial `PartitionWriter` (like TakeBackup). Reuses the engine's
+      `VisibilityFloorExprFor` verbatim so reclamation can't diverge from what reads hide; dialect-
+      neutral (SQLite/Postgres). Test asserts visible reads byte-identical before/after, row delta =
+      events + links, second pass no-op. Green on Sqlite; Postgres compiles.
+- [ ] **Phase 2:** `max_age`; per-stream keep-last-N / truncate-before ergonomics (mostly a
+      test-and-document pass — already expressible via `$maxCount`/`$tb`); incremental-vacuum space
+      reporting (file size before/after).
+- [ ] **Phase 3:** gRPC admin op (`Scavenge(partition)`) routed through the writer; Postgres run
+      (VACUUM dialect); online vs maintenance-mode switch; space-reclaimed report surfaced to the caller.
 
 ---
 
