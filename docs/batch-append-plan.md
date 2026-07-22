@@ -1,5 +1,6 @@
 # #10 — multi-stream batch append: design (for review)
 
+Tracked in [ReactiveDomain/StreamStore#23](https://github.com/ReactiveDomain/StreamStore/issues/23).
 Companion to [append-throughput-plan.md](append-throughput-plan.md), which established the baseline
 and left the lever choice on one question: **is the bulk loader sequential or concurrent?**
 

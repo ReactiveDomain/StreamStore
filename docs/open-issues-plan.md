@@ -155,12 +155,12 @@ phase 2, blocked on the token-format decision).
 - [x] Baseline captured on this machine via the existing `write_sweep` benchmark: **batch=1 = 1,646
       appends/s ≈ 0.61 ms/append**; events/s flatlines ~3,500–3,800 for batch ≥ 10 (engine insert/commit-bound,
       not round-trip-bound). Full analysis + write-path structure in [append-throughput-plan.md](append-throughput-plan.md).
-- [ ] **Blocked on a decision, not on code:** the right lever depends on whether the seed loader is
-      *concurrent* (→ group-commit, savepoint-isolated, high write-path risk) or *sequential* (→ a new
-      multi-stream batch append API). Group-commit buys ~nothing for a sequential loader (capacity-1 channel
-      has no queue to coalesce). **Recommendation: instrument the real seed workload first**, then implement
-      the matching lever as a deliberate, reviewed change — not a blind autonomous edit (this is the storage
-      write path of an event store; a bug corrupts streams).
+- [x] **Lever decided: the loader is sequential.** Confirmed in PowerModels.Accounting — `BusinessLoader`
+      drives synchronous `bus.Send` in `foreach` loops; the 500-entry `ImportJournalEntries` chunk fans out
+      to per-entry `_repository.Save` in a single-writer handler. So group-commit buys nothing; the lever is a
+      **multi-stream batch append**. Design in [batch-append-plan.md](batch-append-plan.md), tracked in
+      [#23](https://github.com/ReactiveDomain/StreamStore/issues/23) (3 phases: StreamStore core → RD
+      `SaveMany` → PowerModels rewire + measure). For review before code.
 - [ ] relaxed-durability opt-in (`synchronous=OFF` for re-derivable bulk loads): cheap stopgap, but modest in
       WAL+NORMAL where the fsync is already deferred — unlikely to be the real win.
 
