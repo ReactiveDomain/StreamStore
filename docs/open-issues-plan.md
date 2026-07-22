@@ -2,23 +2,37 @@
 
 Tracking sheet for the 11 open issues (main @ aa40af6). Work top-to-bottom; each
 box is a self-contained step. Tiers 1→3 are ordered by dependency; within a tier,
-follow the stated sequence. Check a box only when its code **and** its test have
-landed (and mirrored to the frontend copy where noted).
+follow the stated sequence.
 
-**Two rules for all of Tier 1** (`ESDBConnectionWrapper.cs`):
-- Land the fix in the canonical frontend copy (`SpreadsheetAdapter/ESDBConnectionWrapper.cs`)
-  first, then mirror byte-identical here per the file header.
-- Every fix ships with the conformance test whose absence let the bug pass.
+**Superseded by ReactiveDomain 0.16.0 (adopted on-branch).** RD 0.16.0 lifts the
+conformance-tested gRPC client into `ReactiveDomain.Persistence` as
+`GrpcConnectionWrapper` (namespace `ReactiveDomain.EventStore`), with
+`IStreamStoreConnectionGrpc`, `StreamStoreEventFilter`, the Bearer/Basic/Partition
+interceptors, and `RecordedEvent.Position`. StreamStore now consumes that instead of
+its own copy: the wrapper/interface/filter and the client interceptors are deleted, the
+fixture builds `new GrpcConnectionWrapper(...)`. This resolves the client-side halves of
+#9, #16, #17, #21, #18, #13, and #12 at the RD surface. **Consequences:**
+- The **frontend carry-back is eliminated** — StreamStore and the `SpreadsheetAdapter`
+  frontend both consume RD's `GrpcConnectionWrapper`; there is no byte-identical copy to
+  mirror. Every "Mirror to the frontend copy" box below is moot.
+- RD keeps V1 `SubscribeToAll`/`SubscribeToAllFrom` on the classic resolve-links `$all`;
+  the domain-only view is the opt-in `SubscribeToAllFiltered(ExcludeSystemEvents)`. This
+  **reverses #12 step B** (default-exclude): `$all` again delivers system + link copies by
+  default, and `DataStore` matches.
+- RD's wrapper **rejects per-call `UserCredentials`** (h2c drops them); auth is stamped via
+  a constructor `BearerToken` / `UserCredentials`.
+
+Everything below is retained as the record of what each issue was and how it was first
+fixed on this branch, pre-0.16.0. Host-side work (#19 phase 1 `BearerValidationInterceptor`,
+multi-DB host, Tier 3) is unaffected and stays StreamStore's.
+
+**Every fix ships with the conformance test whose absence let the bug pass.**
 
 **Loop protocol:** each iteration, pick the first unchecked box, do it, run the
 targeted tests for it, check the box, and stop. Do not batch unrelated boxes.
 
 **Working branch:** `chris/streamstore-open-issues` (off `main`). Committed per PR;
 not pushed / no GitHub PR opened yet.
-
-**Frontend mirror:** the canonical frontend repo (`SpreadsheetAdapter/`) is **not
-checked out on this machine**, so every "Mirror to the frontend copy" box is a manual
-carry-back the maintainer must do from the committed diff — left unchecked on purpose.
 
 ---
 
