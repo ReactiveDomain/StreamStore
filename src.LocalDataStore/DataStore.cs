@@ -115,17 +115,23 @@ namespace ReactiveDomain.StreamStore {
 			for (var i = 0; i < events.Length; i++) {
 				var created = DateTime.UtcNow;
 				var epochTime = (long)(created - epochStart).TotalMilliseconds;
-				var recordedEvent = new RecordedEvent(
-					stream,
-					events[i].EventId,
-					eventStream.Count,
-					events[i].EventType,
-					events[i].Data,
-					events[i].Metadata,
-					events[i].IsJson,
-					created,
-					epochTime);
+				RecordedEvent recordedEvent;
 				lock (_allStream) {
+					// The $all position is the slot this event takes in the global order (commit == prepare for
+					// the in-memory store). Assigned under the lock so it equals the _allStream index — parity
+					// with the gRPC host, which stamps RecordedEvent.Position on stream reads.
+					var allPosition = (long)_allStream.Count;
+					recordedEvent = new RecordedEvent(
+						stream,
+						events[i].EventId,
+						eventStream.Count,
+						events[i].EventType,
+						events[i].Data,
+						events[i].Metadata,
+						events[i].IsJson,
+						created,
+						epochTime,
+						new Position(allPosition, allPosition));
 					_allStream.Add(recordedEvent);
 					_inboundEventHandler.Handle(new EventCommitted(recordedEvent, _allStream.Count));
 				}
@@ -188,11 +194,13 @@ namespace ReactiveDomain.StreamStore {
 
 					var streams = _store["$streams"];
 					// Create a reference to the stream in $streams (if not already there)
-					var streamReference = new RecordedEvent("$streams", Guid.NewGuid(), streams?.Count ?? 0, "$@", Helper.UTF8NoBom.GetBytes(streamName), Array.Empty<byte>(), false, DateTime.UtcNow, 0);
-					streams.Add(streamReference);
+					RecordedEvent streamReference;
 					lock (_allStream) {
+						var allPosition = (long)_allStream.Count;
+						streamReference = new RecordedEvent("$streams", Guid.NewGuid(), streams?.Count ?? 0, "$@", Helper.UTF8NoBom.GetBytes(streamName), Array.Empty<byte>(), false, DateTime.UtcNow, 0, new Position(allPosition, allPosition));
 						_allStream.Add(streamReference);
 					}
+					streams.Add(streamReference);
 
 				}
 			}
@@ -506,19 +514,23 @@ namespace ReactiveDomain.StreamStore {
 			var created = DateTime.UtcNow;
 			var epochTime = (long)(created - epochStart).TotalMilliseconds;
 
-			var projectedEvent = new ProjectedEvent(
-					streamName,
-					@event.Event.EventNumber,
-					@event.Event.EventStreamId,
-					@event.Event.EventId, // reusing since the projection is linking to the original event
-					stream.Count,
-					@event.Event.EventType,
-					@event.Event.Data,
-					@event.Event.Metadata,
-					@event.Event.IsJson,
-					created,
-					epochTime);
+			ProjectedEvent projectedEvent;
 			lock (_allStream) {
+				// The projection copy occupies its own $all slot; stamp its position to match the index.
+				var allPosition = (long)_allStream.Count;
+				projectedEvent = new ProjectedEvent(
+						streamName,
+						@event.Event.EventNumber,
+						@event.Event.EventStreamId,
+						@event.Event.EventId, // reusing since the projection is linking to the original event
+						stream.Count,
+						@event.Event.EventType,
+						@event.Event.Data,
+						@event.Event.Metadata,
+						@event.Event.IsJson,
+						created,
+						epochTime,
+						new Position(allPosition, allPosition));
 				_allStream.Add(projectedEvent);
 				_inboundEventHandler.Handle(new EventCommitted(projectedEvent, _allStream.Count));
 			}
@@ -548,19 +560,23 @@ namespace ReactiveDomain.StreamStore {
 			var created = DateTime.UtcNow;
 			var epochTime = (long)(created - epochStart).TotalMilliseconds;
 
-			var projectedEvent = new ProjectedEvent(
-				streamName,
-				@event.Event.EventNumber,
-				@event.Event.EventStreamId,
-				@event.Event.EventId, // reusing since the projection is linking to the original event
-				stream.Count,
-				@event.Event.EventType,
-				@event.Event.Data,
-				@event.Event.Metadata,
-				@event.Event.IsJson,
-				created,
-				epochTime);
+			ProjectedEvent projectedEvent;
 			lock (_allStream) {
+				// The projection copy occupies its own $all slot; stamp its position to match the index.
+				var allPosition = (long)_allStream.Count;
+				projectedEvent = new ProjectedEvent(
+					streamName,
+					@event.Event.EventNumber,
+					@event.Event.EventStreamId,
+					@event.Event.EventId, // reusing since the projection is linking to the original event
+					stream.Count,
+					@event.Event.EventType,
+					@event.Event.Data,
+					@event.Event.Metadata,
+					@event.Event.IsJson,
+					created,
+					epochTime,
+					new Position(allPosition, allPosition));
 				_allStream.Add(projectedEvent);
 				_inboundEventHandler.Handle(new EventCommitted(projectedEvent, _allStream.Count));
 			}
