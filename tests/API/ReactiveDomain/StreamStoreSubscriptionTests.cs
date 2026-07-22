@@ -19,13 +19,11 @@ public class StreamStoreSubscriptionTests {
 	private readonly IStreamNameBuilder _streamNameBuilder;
 	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
 	private readonly string _streamName;
-	private readonly UserCredentials _admin;
 	private const long True = 1;
 	private const long False = 0;
 
 
 	public StreamStoreSubscriptionTests(WebDbConnectionFixture fixture) {
-		_admin = fixture.AdminCredentials;
 		_streamNameBuilder = new PrefixedCamelCaseStreamNameBuilder("UnitTest");
 		fixture.Connection.Connect();
 		_stores.Add(fixture.Connection);
@@ -144,6 +142,7 @@ public class StreamStoreSubscriptionTests {
 			}
 
 			var events = new ConcurrentDictionary<string, int>();
+			long projectedCount = 0;
 			var sub = conn.SubscribeToAll(
 				evt => {
 					if (events.ContainsKey(evt.EventType))
@@ -152,11 +151,15 @@ public class StreamStoreSubscriptionTests {
 						events.TryAdd(evt.EventType, 1);
 
 					if (string.Compare(evt.EventType, nameof(AllSubscriptionTestEvent), StringComparison.OrdinalIgnoreCase) == 0) {
-						Interlocked.Increment(ref evtCount);
+						// #9: the source fact arrives once as a plain RecordedEvent; each resolved $ce-/$et- link
+						// copy arrives as a ProjectedEvent. Count them separately instead of lumping all as one.
+						if (evt is ProjectedEvent)
+							Interlocked.Increment(ref projectedCount);
+						else
+							Interlocked.Increment(ref evtCount);
 					}
 				},
-				(reason, ex) => dropped = true,
-				_admin);
+				(reason, ex) => dropped = true);
 
 			foreach (var stream in streams) {
 				AppendEventsForAll(5, conn, stream);
@@ -165,9 +168,16 @@ public class StreamStoreSubscriptionTests {
 				conn.TryConfirmStream(stream, 5);
 			}
 			Assert.False(dropped);
-			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref evtCount) == 30,
+			// RD 0.16.0 keeps V1 SubscribeToAll on the classic resolve-links $all: each of the 10
+			// AllSubscriptionTestEvents (5 per stream) arrives once as the source fact...
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref evtCount) == 10,
 				2000,
-				$"evtCount: Expected {30}, Actual {Interlocked.Read(ref evtCount)} ");
+				$"evtCount: Expected {10}, Actual {Interlocked.Read(ref evtCount)} ");
+			// ...and once per index link ($ce- and $et-, 2 each) as ProjectedEvent copies = 20. The
+			// domain-only view is the opt-in IStreamStoreConnectionGrpc.SubscribeToAllFiltered(ExcludeSystemEvents).
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref projectedCount) == 20,
+				2000,
+				$"projectedCount: Expected {20}, Actual {Interlocked.Read(ref projectedCount)} ");
 
 			sub.Dispose();
 			AssertEx.IsOrBecomesTrue(() => dropped, msg: "Failed to handle drop");
@@ -191,8 +201,7 @@ public class StreamStoreSubscriptionTests {
 				streamTypeName,
 				// ReSharper disable once AccessToModifiedClosure
 				evt => Interlocked.Increment(ref evtCount),
-				(reason, ex) => dropped = true,
-				_admin);
+				(reason, ex) => dropped = true);
 
 			foreach (var stream in streams) {
 				AppendEvents(5, conn, stream);
@@ -229,8 +238,7 @@ public class StreamStoreSubscriptionTests {
 				streamTypeName,
 				// ReSharper disable once AccessToModifiedClosure
 				evt => Interlocked.Increment(ref evtCount),
-				(reason, ex) => dropped = true,
-				_admin);
+				(reason, ex) => dropped = true);
 			AppendEvents(5, conn, streams[0]);
 			AppendEvents(5, conn, streams[1]);
 			Assert.True(conn.TryConfirmStream(streamTypeName, 12), "Stream not ready.");
@@ -238,6 +246,83 @@ public class StreamStoreSubscriptionTests {
 				$"Expected 10 got {Interlocked.Read(ref evtCount)} on {conn.ConnectionName}");
 			sub.Dispose();
 			AssertEx.IsOrBecomesTrue(() => dropped, msg: "Failed to handle drop");
+		}
+	}
+
+	// #17: AwaitEstablished (never-completing => TimedOut, completed => Established, faulted => Faulted) is now
+	// RD 0.16.0's GrpcConnectionWrapper.AwaitEstablished — internal there and unit-tested in RD's
+	// GrpcConnectionWrapperEstablishTests, so the former StreamStore copy of this test is dropped.
+
+	// #16: when the eventAppeared handler throws, the pump must fire subscriptionDropped exactly once
+	// (SubscribingError) and then STOP — no further deliveries. Before the fix, the catch-up (*From) overloads
+	// ended the catch with `break`, which bound to the switch and left the await foreach pumping after the drop.
+	private void assert_pump_stops_after_handler_throws(IStreamStoreConnection conn, string streamName,
+		Func<Action<RecordedEvent>, Action<SubscriptionDropReason, Exception>, IDisposable> subscribe) {
+		// #16 is about the GrpcConnectionWrapper pump (KurrentDB/SQLite/Postgres hosts). The in-memory
+		// DataStore uses synchronous bus delivery and does not isolate a throwing handler into a
+		// SubscribingError drop — a separate concern tracked as a finding, not this bug. Skip it here.
+		if (conn is DataStore) return;
+		long delivered = 0;
+		long drops = 0;
+		SubscriptionDropReason? dropReason = null;
+		var sub = subscribe(
+			_ => {
+				Interlocked.Increment(ref delivered);
+				throw new Exception("handler boom");
+			},
+			(reason, ex) => {
+				dropReason = reason;
+				Interlocked.Increment(ref drops);
+			});
+		using (sub) {
+			// The first delivery makes the handler throw, which must produce exactly one drop.
+			AppendEvents(1, conn, streamName, 200);
+			AssertEx.IsOrBecomesTrue(() => Interlocked.Read(ref drops) == 1, TimeSpan.FromSeconds(5),
+				msg: $"Expected exactly one drop, got {Interlocked.Read(ref drops)} on {conn.ConnectionName}");
+			Assert.Equal(SubscriptionDropReason.SubscribingError, dropReason);
+
+			// The pump is now dead: further appends must not be delivered, and must not produce more drops.
+			var deliveredAtDrop = Interlocked.Read(ref delivered);
+			AppendEvents(5, conn, streamName, 201);
+			Thread.Sleep(500); // give a still-running pump a chance to (wrongly) deliver, then assert it didn't
+			Assert.Equal(deliveredAtDrop, Interlocked.Read(ref delivered));
+			Assert.Equal(1, Interlocked.Read(ref drops));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_stream_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToStream(streamName, ea, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_stream_from_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToStreamFrom(streamName, null, CatchUpSubscriptionSettings.Default, ea, null, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_all_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToAll(ea, dropped));
+		}
+	}
+
+	[Fact]
+	public void subscribe_to_all_from_stops_pumping_after_handler_throws() {
+		foreach (var conn in _stores) {
+			var streamName = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+			assert_pump_stops_after_handler_throws(conn, streamName,
+				(ea, dropped) => conn.SubscribeToAllFrom(Position.Start, ea, CatchUpSubscriptionSettings.Default, null, dropped));
 		}
 	}
 

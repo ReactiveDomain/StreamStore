@@ -58,7 +58,7 @@ public sealed class GrpcTestServer : IAsyncDisposable {
 	public ValueTask DisposeAsync() => _app.DisposeAsync();
 
 	public static WebApplication Build(StorageOptions storageOptions, int maxAppendSize, int maxEventSize,
-		int port = 0) {
+		int port = 0, string? expectedToken = null) {
 		var builder = WebApplication.CreateBuilder();
 		builder.Logging.ClearProviders();
 		builder.WebHost.ConfigureKestrel(kestrel => kestrel
@@ -66,7 +66,12 @@ public sealed class GrpcTestServer : IAsyncDisposable {
 				listen.UseHttps();
 				listen.Protocols = HttpProtocols.Http2;
 			}));
-		builder.Services.AddGrpc();
+		builder.Services.AddGrpc(options => {
+			// When a token is configured the host requires it on every call (#19); otherwise it stays open.
+			if (!string.IsNullOrEmpty(expectedToken)) {
+				options.Interceptors.Add<BearerValidationInterceptor>(expectedToken);
+			}
+		});
 		builder.Services.AddSingleton(storageOptions);
 
 		if (storageOptions.Backend == StorageBackend.SqliteMulti) {

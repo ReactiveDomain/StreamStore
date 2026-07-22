@@ -185,6 +185,15 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 					StopAcceptingWritesInternal();
 					responseTcs.SetResult();
 					break;
+				case WriteMessage.Scavenge(var responseTcs):
+					try {
+						responseTcs.SetResult(ScavengeInternal(writer));
+					} catch (Exception ex) {
+						_logger.LogError(ex, "Could not scavenge partition {schema}", writer.Schema);
+						responseTcs.SetException(ex);
+					}
+
+					break;
 				default:
 					throw new InvalidOperationException($"Unknown message type: {message.GetType()}");
 			}
@@ -235,6 +244,8 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		public record TakeBackup(FileInfo BackupFile, TaskCompletionSource ResponseTcs) : WriteMessage;
 
 		public record StopAcceptingWrites(TaskCompletionSource ResponseTcs) : WriteMessage;
+
+		public record Scavenge(TaskCompletionSource<ScavengeReport> ResponseTcs) : WriteMessage;
 	}
 
 	public void Dispose() {

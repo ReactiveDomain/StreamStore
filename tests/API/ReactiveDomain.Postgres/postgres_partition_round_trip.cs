@@ -1,19 +1,18 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging.Abstractions;
 using ReactiveDomain.StreamStore.Testing;
 using ReactiveDomain;
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Testing;
-using SpreadsheetAdapter;
 using Xunit;
 
 namespace ReactiveDomain.StreamStore.Tests;
 
 // Postgres-only end-to-end coverage of header-scoped partitioning through the *real* ReactiveDomain stack: a
-// partition-bound ESDBConnectionWrapper + PrefixedCamelCaseStreamNameBuilder (prefix == partition) against the
+// partition-bound GrpcConnectionWrapper + PrefixedCamelCaseStreamNameBuilder (prefix == partition) against the
 // shared gRPC host (partition schema auto-created on first use). Exercises the surfaces the per-schema-writer
 // rework most affects: repository round-trip, per-writer subscription wakeups, category-link resolution
 // (prefix reconstruction), expected-version enforcement, and cross-partition isolation.
@@ -25,9 +24,9 @@ public class postgres_partition_round_trip {
 	private readonly IStreamNameBuilder _namer = new PrefixedCamelCaseStreamNameBuilder(Prefix);
 
 	private static IStreamStoreConnection Connect(int port, string? partition) {
-		var connection = new ESDBConnectionWrapper("rd-partition",
-			new Uri($"esdb://localhost:{port}/?tlsVerifyCert=false"), bearerToken: null,
-			NullLogger.Instance, partition);
+		var connection = new GrpcConnectionWrapper("rd-partition",
+			new Uri($"esdb://localhost:{port}/?tlsVerifyCert=false"),
+			partition: partition);
 
 		// The shared host's HTTP/2 channel cold-starts on first use; poll until a read round-trips.
 		for (var attempt = 1; ; attempt++) {

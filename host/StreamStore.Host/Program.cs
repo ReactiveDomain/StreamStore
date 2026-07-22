@@ -26,7 +26,15 @@ var port = int.Parse(Environment.GetEnvironmentVariable("PORT") ?? "8080");
 builder.WebHost.ConfigureKestrel(kestrel =>
 	kestrel.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2));
 
-builder.Services.AddGrpc();
+// Optional shared-secret bearer gate (#19). When STREAMSTORE_AUTH_TOKEN is set the host requires
+// `authorization: Bearer <token>` on every call and rejects anything else with UNAUTHENTICATED; when unset the
+// host runs open (the historical local/dev sidecar behavior), now explicitly rather than implicitly.
+var authToken = Environment.GetEnvironmentVariable("STREAMSTORE_AUTH_TOKEN");
+builder.Services.AddGrpc(options => {
+	if (!string.IsNullOrEmpty(authToken)) {
+		options.Interceptors.Add<BearerValidationInterceptor>(authToken);
+	}
+});
 
 var maxAppend = int.Parse(Environment.GetEnvironmentVariable("MAX_APPEND_SIZE")
                           ?? (16 * 1024 * 1024).ToString());
@@ -60,5 +68,7 @@ if (usePostgres) {
 }
 app.MapGet("/", () => $"StreamStore host, backend={backendName}");
 
-Console.Error.WriteLine($"StreamStore host listening on :{port}, backend={backendName}, maxAppend={maxAppend}");
+var authMode = string.IsNullOrEmpty(authToken) ? "open" : "bearer-required";
+Console.Error.WriteLine(
+	$"StreamStore host listening on :{port}, backend={backendName}, maxAppend={maxAppend}, auth={authMode}");
 app.Run();

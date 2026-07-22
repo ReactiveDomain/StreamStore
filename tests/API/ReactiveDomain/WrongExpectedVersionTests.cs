@@ -4,7 +4,7 @@ using Xunit;
 
 namespace ReactiveDomain.StreamStore.Tests;
 
-// Covers ESDBConnectionWrapper.AppendToStream translating the ESDB client's
+// Covers GrpcConnectionWrapper.AppendToStream translating the ESDB client's
 // WrongExpectedVersionException into ReactiveDomain's, so optimistic-concurrency callers (e.g.
 // StreamStoreRepository.Save) observe the IStreamStoreConnection contract's exception type rather than
 // the raw client exception. Without the translation this throws KurrentDB.Client.WrongExpectedVersionException.

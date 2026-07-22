@@ -8,7 +8,7 @@ namespace ReactiveDomain.StreamStore.Tests;
 
 /// <summary>
 /// ReactiveDomain's canonical StreamStoreRepository conformance suite, copied verbatim from
-/// ReactiveDomain.Testing/EventStore and repointed (via the fixture) at the ESDBConnectionWrapper
+/// ReactiveDomain.Testing/EventStore and repointed (via the fixture) at the GrpcConnectionWrapper
 /// over the in-process web DB. Only the namespace and the fixture type/collection were changed.
 /// </summary>
 [Collection(WebDbCollection.Name)]
