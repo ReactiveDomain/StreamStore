@@ -1,14 +1,13 @@
-using Microsoft.Extensions.Logging.Abstractions;
+using ReactiveDomain.EventStore;
 using ReactiveDomain.StreamStore;
 using ReactiveDomain.StreamStore.Grpc;
 using ReactiveDomain.StreamStore.Testing;
-using SpreadsheetAdapter;
 using IStreamStoreConnection = ReactiveDomain.IStreamStoreConnection;
 using UserCredentials = ReactiveDomain.UserCredentials;
 
 namespace ReactiveDomain.StreamStore.Tests;
 
-// Hosts the database gRPC Streams service in-process and exposes an ESDBConnectionWrapper
+// Hosts the database gRPC Streams service in-process and exposes RD 0.16.0's GrpcConnectionWrapper
 // pointed at it as `Connection`. The API suite uses the shared gRPC host + database per backend.
 public sealed class WebDbConnectionFixture : IAsyncLifetime {
 	private IStreamStoreConnection _connection = null!;
@@ -45,7 +44,7 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 
 		if (StorageTarget.UseExternalKurrentDb) {
 			var connectionString = KurrentDbConnection.Require();
-			return new ESDBConnectionWrapper(name, new Uri(connectionString), bearerToken: null, NullLogger.Instance);
+			return new GrpcConnectionWrapper(name, new Uri(connectionString));
 		}
 
 		if (StorageTarget.Backend == StorageBackend.Postgres) {
@@ -54,16 +53,14 @@ public sealed class WebDbConnectionFixture : IAsyncLifetime {
 			// "UnitTest" prefix (PrefixedCamelCaseStreamNameBuilder), so STREAMSTORE_TEST_PARTITION=unittest makes
 			// every test route to that dedicated schema; unset leaves it on the default `public` schema.
 			var partition = Environment.GetEnvironmentVariable("STREAMSTORE_TEST_PARTITION");
-			return new ESDBConnectionWrapper(name,
+			return new GrpcConnectionWrapper(name,
 				new Uri($"esdb://localhost:{shared.Port}/?tlsVerifyCert=false"),
-				bearerToken: null, NullLogger.Instance,
-				string.IsNullOrWhiteSpace(partition) ? null : partition);
+				partition: string.IsNullOrWhiteSpace(partition) ? null : partition);
 		}
 
 		var sqlite = SqliteSharedGrpcHost.EnsureStartedAsync().GetAwaiter().GetResult();
-		return new ESDBConnectionWrapper(name,
-			new Uri($"esdb://localhost:{sqlite.Port}/?tlsVerifyCert=false"),
-			bearerToken: null, NullLogger.Instance);
+		return new GrpcConnectionWrapper(name,
+			new Uri($"esdb://localhost:{sqlite.Port}/?tlsVerifyCert=false"));
 	}
 
 	// The shared connection cold-starts its HTTP/2 channel on first use; the first calls can race and fail

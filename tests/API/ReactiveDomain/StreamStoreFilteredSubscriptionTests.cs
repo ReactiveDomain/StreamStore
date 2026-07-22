@@ -4,14 +4,13 @@ using System.Threading;
 using ReactiveDomain;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Testing;
-using SpreadsheetAdapter;
 using Xunit;
 
 namespace ReactiveDomain.StreamStore.Tests;
 
 // #12 goal 2 at the RD surface: SubscribeToAllFiltered with ExcludeSystemEvents delivers only domain events —
 // the $ce-/$et-/$streams link records and $ system events are dropped by the host, never crossing the wire.
-// The mirror of the raw-gRPC spike, one layer up through the ESDBConnectionWrapper (IStreamStoreConnectionV2).
+// The mirror of the raw-gRPC spike, one layer up through the GrpcConnectionWrapper (IStreamStoreConnectionGrpc).
 [Collection(WebDbCollection.Name)]
 public class StreamStoreFilteredSubscriptionTests {
 	private readonly WebDbConnectionFixture _fixture;
@@ -23,8 +22,8 @@ public class StreamStoreFilteredSubscriptionTests {
 
 	[Fact]
 	public void subscribe_to_all_filtered_excludes_system_and_linkto_events() {
-		// Only the wrapper backends implement the v2 filtered surface; LocalDataStore parity is separate.
-		if (_fixture.Connection is not IStreamStoreConnectionV2 conn) {
+		// Only the wrapper backends implement the gRPC filtered surface; LocalDataStore parity is separate.
+		if (_fixture.Connection is not IStreamStoreConnectionGrpc conn) {
 			return;
 		}
 
@@ -62,7 +61,7 @@ public class StreamStoreFilteredSubscriptionTests {
 
 	[Fact]
 	public void subscribe_to_all_filtered_null_is_the_unfiltered_optout() {
-		if (_fixture.Connection is not IStreamStoreConnectionV2 conn) {
+		if (_fixture.Connection is not IStreamStoreConnectionGrpc conn) {
 			return;
 		}
 

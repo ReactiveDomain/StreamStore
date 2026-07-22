@@ -1,11 +1,10 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging.Abstractions;
 using ReactiveDomain;
+using ReactiveDomain.EventStore;
 using ReactiveDomain.StreamStore.Grpc;
 using ReactiveDomain.StreamStore.Testing;
-using SpreadsheetAdapter;
 using Xunit;
 
 namespace ReactiveDomain.StreamStore.Tests;
@@ -17,8 +16,14 @@ namespace ReactiveDomain.StreamStore.Tests;
 public class BearerAuthEndToEndTests {
 	private const string Token = "s3cret-token";
 
-	private static ESDBConnectionWrapper Wrapper(int port, string? token) =>
-		new("auth-test", new Uri($"esdb://localhost:{port}/?tlsVerifyCert=false"), token, NullLogger.Instance);
+	private static GrpcConnectionWrapper Wrapper(int port, string? token) {
+		var uri = new Uri($"esdb://localhost:{port}/?tlsVerifyCert=false");
+		// A null token builds an anonymous connection (no auth interceptor); a token rides the connection-wide
+		// BearerTokenInterceptor. Both go through RD 0.16.0's GrpcConnectionWrapper.
+		return token is null
+			? new GrpcConnectionWrapper("auth-test", uri)
+			: new GrpcConnectionWrapper("auth-test", uri, new BearerToken(token));
+	}
 
 	[Fact]
 	public async Task token_required_host_accepts_the_token_and_rejects_missing_or_wrong_tokens() {

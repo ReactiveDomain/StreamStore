@@ -414,20 +414,14 @@ namespace ReactiveDomain.StreamStore {
 				}
 			}
 
-			// #12: the default $all view is domain events only — projection-stream copies (ProjectedEvent) and
-			// system events ($-typed) are excluded, matching the ESDB wrapper, so read models replay only the
-			// events they would keep. Wrap the caller's handler once and use it for catch-up and live delivery.
-			void DomainOnly(RecordedEvent e) {
-				if (e is not ProjectedEvent && !e.EventType.StartsWith('$')) {
-					eventAppeared(e);
-				}
-			}
-
+			// RD 0.16.0 keeps V1 SubscribeToAll/SubscribeToAllFrom on the classic resolve-links $all, so mirror
+			// that here: deliver every $all entry — source facts and the $ce-/$et- ProjectedEvent copies alike.
+			// The domain-only view is the opt-in IStreamStoreConnectionGrpc.SubscribeToAllFiltered path.
 			for (int i = 0; i < _allStream.Count; i++) {
-				DomainOnly(_allStream[i]);
+				eventAppeared(_allStream[i]);
 			}
 
-			var subscription = new AllStreamSubscription(current, subscriptionDropped, DomainOnly);
+			var subscription = new AllStreamSubscription(current, subscriptionDropped, eventAppeared);
 			subscription.BusSubscription = _inboundEventBus.Subscribe(subscription);
 			_subscriptions.Add(subscription);
 			liveProcessingStarted?.Invoke();
