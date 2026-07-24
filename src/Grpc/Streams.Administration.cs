@@ -16,7 +16,8 @@ partial class Streams {
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		_engine.Backup(DefaultWriter.Connection, backupFile, _logger);
+		using var connection = OpenWriteConnection(DefaultSchema, acquireLock: _engine.ComputeWriterLockKey(DefaultSchema));
+		_engine.Backup(connection, backupFile, _logger);
 	}
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
@@ -25,10 +26,10 @@ partial class Streams {
 		await tcs.Task;
 	}
 
-	// Closes every partition's write connection so all subsequent appends fail (used to simulate a stopped node).
+	// Prevents every partition writer from accepting further writes (used to simulate a stopped node).
 	private void StopAcceptingWritesInternal() {
 		foreach (var writer in _writers.Values) {
-			writer.Connection.Close();
+			writer.StopAcceptingWrites();
 		}
 	}
 }

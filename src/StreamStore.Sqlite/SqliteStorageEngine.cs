@@ -14,9 +14,6 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 	// INSERT would overflow for large appends, so the rows are chunked across multiple INSERTs inside the
 	// one append transaction. 500 rows (5000 params) stays well under the limit on any supported SQLite.
 	private const int InsertRowsPerStatement = 500;
-	private const int RegexCacheCap = 256;
-
-	private static readonly RegexLruCache SqliteRegexCache = new(RegexCacheCap);
 
 	public SqliteStorageEngine(FileInfo databaseFile) {
 		_writeConnectionString = new SqliteConnectionStringBuilder {
@@ -45,7 +42,7 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 		var connection = new SqliteConnection(_readConnectionString);
 		connection.Open();
 		connection.CreateFunction<string, string, bool>("regexp",
-			(pattern, input) => input is not null && pattern is not null && SqliteRegexCache.Get(pattern).IsMatch(input));
+			static (pattern, input) => input is not null && pattern is not null && Regex.IsMatch(input, pattern));
 		return connection;
 	}
 
@@ -238,46 +235,9 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 		}
 	}
 
+	public void OnWriteSucceeded(DbConnection connection) { }
+
 	public void Dispose() {
 		// No pooled resources to release for SQLite (connections are created per-use or owned by writers).
-	}
-
-	// Bounded, thread-safe LRU of compiled regexes. Shared statically across read connections.
-	internal sealed class RegexLruCache(int capacity) {
-		private readonly int _capacity = Math.Max(1, capacity);
-		private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Regex>>> _map = new();
-		private readonly LinkedList<KeyValuePair<string, Regex>> _order = new();
-		private readonly object _gate = new();
-
-		public Regex Get(string pattern) {
-			lock (_gate) {
-				if (_map.TryGetValue(pattern, out var hit)) {
-					_order.Remove(hit);
-					_order.AddFirst(hit);
-					return hit.Value.Value;
-				}
-			}
-
-			var regex = new Regex(pattern, RegexOptions.Compiled);
-
-			lock (_gate) {
-				if (_map.TryGetValue(pattern, out var raced)) {
-					_order.Remove(raced);
-					_order.AddFirst(raced);
-					return raced.Value.Value;
-				}
-
-				var node = _order.AddFirst(new KeyValuePair<string, Regex>(pattern, regex));
-				_map[pattern] = node;
-
-				if (_map.Count > _capacity) {
-					var lru = _order.Last!;
-					_order.RemoveLast();
-					_map.Remove(lru.Value.Key);
-				}
-
-				return regex;
-			}
-		}
 	}
 }

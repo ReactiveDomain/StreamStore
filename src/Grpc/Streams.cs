@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using System.Data.Common;
 using System.Threading.Channels;
 using KurrentDB.Client;
@@ -108,28 +109,29 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	private PartitionWriter CreateWriter(string schema) {
-		var connection = _writeConnectionFactory(schema);
-		connection.Open();
-
-		long initialPosition = 0;
-		long? lockKey = null;
-
-		_engine.PreparePartitionConnection(connection, schema);
-		_engine.ProvisionPartition(connection, schema, _logger);
-		lockKey = _engine.ComputeWriterLockKey(schema);
-		if (lockKey is { } key) {
-			_engine.AcquireWriterLock(connection, key, schema, _logger);
-		}
-
-		// Seed the in-memory position counter from the database for both backends.
-		// This enables SQLite to avoid MAX(position) scans in the append hot loop.
+		var lockKey = _engine.ComputeWriterLockKey(schema);
+		using var connection = OpenWriteConnection(schema, acquireLock: lockKey, provisionSchema: true);
 		using var command = connection.CreateCommand();
-		initialPosition = ReadGlobalMaxPosition(command);
-
-		var writer = new PartitionWriter(this, schema, connection, lockKey, initialPosition,
+		var initialPosition = ReadGlobalMaxPosition(command);
+		var writer = new PartitionWriter(this, schema, lockKey, initialPosition,
 			_headerCacheCapacity, _cts.Token);
 		writer.Start();
 		return writer;
+	}
+
+	private DbConnection OpenWriteConnection(string schema, long? acquireLock, bool provisionSchema = false) {
+		var connection = _writeConnectionFactory(schema);
+		connection.Open();
+		_engine.PreparePartitionConnection(connection, schema);
+		if (provisionSchema) {
+			_engine.ProvisionPartition(connection, schema, _logger);
+		}
+
+		if (acquireLock is { } key) {
+			_engine.AcquireWriterLock(connection, key, schema, _logger);
+		}
+
+		return new WriteConnectionLease(connection, _engine, _logger, acquireLock);
 	}
 
 	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
@@ -218,7 +220,8 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	public bool HealthCheck() {
-		using var command = DefaultWriter.Connection.CreateCommand();
+		using var connection = _readConnectionFactory();
+		using var command = connection.CreateCommand();
 		command.CommandText = "SELECT 1";
 
 		try {
@@ -262,5 +265,31 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		_engine.Dispose();
 		_cts.Cancel();
 		_cts.Dispose();
+	}
+
+	private sealed class WriteConnectionLease(DbConnection inner, IStorageEngine engine, ILogger logger, long? lockKey) : DbConnection {
+		protected override void Dispose(bool disposing) {
+			if (lockKey is { } key && inner.State == ConnectionState.Open) {
+				try {
+					engine.ReleaseWriterLock(inner, key, logger);
+				} catch (Exception ex) {
+					logger.LogWarning(ex, "Failed to release writer advisory lock.");
+				}
+			}
+
+			inner.Dispose();
+			base.Dispose(disposing);
+		}
+
+		protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => inner.BeginTransaction(isolationLevel);
+		public override void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
+		public override void Close() => inner.Close();
+		public override void Open() => inner.Open();
+		public override string ConnectionString { get => inner.ConnectionString; set => inner.ConnectionString = value; }
+		public override string Database => inner.Database;
+		public override ConnectionState State => inner.State;
+		public override string DataSource => inner.DataSource;
+		public override string ServerVersion => inner.ServerVersion;
+		protected override DbCommand CreateDbCommand() => inner.CreateCommand();
 	}
 }

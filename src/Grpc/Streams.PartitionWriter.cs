@@ -15,6 +15,8 @@ partial class Streams {
 		private readonly Streams _owner;
 		private readonly long? _lockKey;
 		private readonly CancellationToken _ct;
+		private DbConnection? _connection;
+		private int _acceptWrites = 1;
 
 		private readonly Channel<WriteMessage> _writes = Channel.CreateBounded<WriteMessage>(
 			new BoundedChannelOptions(1) {
@@ -25,16 +27,15 @@ partial class Streams {
 			});
 
 		public string Schema { get; }
-		public DbConnection Connection { get; }
+		public DbConnection Connection => _connection ?? throw new InvalidOperationException("No active write connection is available.");
 		public long NextPosition { get; set; }
 		private readonly LruHeaderCache _headerCache;
 		public ConcurrentDictionary<Guid, SemaphoreSlim> Subscriptions { get; } = new();
 
-		public PartitionWriter(Streams owner, string schema, DbConnection connection, long? lockKey,
+		public PartitionWriter(Streams owner, string schema, long? lockKey,
 			long initialPosition, int headerCacheCapacity, CancellationToken ct) {
 			_owner = owner;
 			Schema = schema;
-			Connection = connection;
 			_lockKey = lockKey;
 			NextPosition = initialPosition;
 			_headerCache = new LruHeaderCache(headerCacheCapacity);
@@ -43,13 +44,25 @@ partial class Streams {
 
 		public void Start() => _ = RunLoop();
 
-		public ValueTask Enqueue(WriteMessage message) => _writes.Writer.WriteAsync(message, _ct);
+		public ValueTask Enqueue(WriteMessage message) {
+			if (message is not WriteMessage.StopAcceptingWrites && Volatile.Read(ref _acceptWrites) == 0) {
+				throw new InvalidOperationException("This writer is no longer accepting writes.");
+			}
+
+			return _writes.Writer.WriteAsync(message, _ct);
+		}
 
 		private async Task RunLoop() {
 			await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
-				_owner.ProcessWriteMessage(this, message);
-				_owner.SignalActivity();
-				WakeSubscriptions();
+				using var connection = _owner.OpenWriteConnection(Schema, _lockKey);
+				_connection = connection;
+				try {
+					_owner.ProcessWriteMessage(this, message);
+					_owner.SignalActivity();
+					WakeSubscriptions();
+				} finally {
+					_connection = null;
+				}
 			}
 		}
 
@@ -69,6 +82,10 @@ partial class Streams {
 
 		public DbTransaction BeginWriteTransaction() =>
 			_owner._engine.BeginWriteTransaction(Connection);
+
+		public void NotifyWriteSucceeded() => _owner._engine.OnWriteSucceeded(Connection);
+
+		public void StopAcceptingWrites() => Interlocked.Exchange(ref _acceptWrites, 0);
 
 		public bool TryGetHeader(string hash, out StreamHeaderCacheEntry entry) =>
 			_headerCache.TryGetValue(hash, out entry);
@@ -123,18 +140,6 @@ partial class Streams {
 
 		public void Dispose() {
 			_writes.Writer.TryComplete();
-
-			if (_lockKey is { } key && Connection.State == ConnectionState.Open) {
-				try {
-					_owner._engine.ReleaseWriterLock(Connection, key, _owner._logger);
-				} catch (Exception ex) {
-					_owner._logger.LogWarning(ex,
-						"Failed to release writer advisory lock for schema {schema}.", Schema);
-				}
-			}
-
-			Connection.Close();
-			Connection.Dispose();
 		}
 
 		// Bounded LRU of stream headers, capping what was previously unbounded growth (one entry per distinct

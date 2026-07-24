@@ -119,6 +119,7 @@ partial class Streams {
 				position, mirrorMetadata: false, bypassStreamHeaderCache: true);
 
 			transaction.Commit();
+			writer.NotifyWriteSucceeded();
 			CommitWritePosition(writer, position);
 
 			// Revert speculative cache entries from the header lookup, then apply committed truth: evict the
@@ -213,6 +214,7 @@ partial class Streams {
 		SetState(command, streamName, Constants.Streams.StateSoftDeleted);
 
 		transaction.Commit();
+		writer.NotifyWriteSucceeded();
 		CommitWritePosition(writer, position);
 
 		RemoveStreamHeaderCache(writer, streamName);
