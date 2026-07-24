@@ -268,6 +268,8 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	private sealed class WriteConnectionLease(DbConnection inner, IStorageEngine engine, ILogger logger, long? lockKey) : DbConnection {
+		internal DbConnection InnerConnection => inner;
+
 		protected override void Dispose(bool disposing) {
 			if (lockKey is { } key && inner.State == ConnectionState.Open) {
 				try {

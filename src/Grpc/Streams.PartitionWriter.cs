@@ -83,7 +83,8 @@ partial class Streams {
 		public DbTransaction BeginWriteTransaction() =>
 			_owner._engine.BeginWriteTransaction(Connection);
 
-		public void NotifyWriteSucceeded() => _owner._engine.OnWriteSucceeded(Connection);
+		public void NotifyWriteSucceeded() =>
+			_owner._engine.OnWriteSucceeded(Connection is WriteConnectionLease lease ? lease.InnerConnection : Connection);
 
 		public void StopAcceptingWrites() => Interlocked.Exchange(ref _acceptWrites, 0);
 
