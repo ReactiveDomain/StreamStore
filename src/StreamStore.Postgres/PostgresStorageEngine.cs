@@ -49,7 +49,7 @@ public sealed class PostgresStorageEngine : IStorageEngine {
 		PreparePartitionConnection(connection, schema);
 
 		command.CommandText =
-			"""
+			$"""
 			CREATE TABLE IF NOT EXISTS streams (
 			    id              text        NOT NULL,
 			    id_original     text        NOT NULL,
@@ -71,8 +71,8 @@ public sealed class PostgresStorageEngine : IStorageEngine {
 			    stream_version      bigint      NOT NULL CHECK (stream_version >= 0),
 			    position            bigint      NOT NULL,
 			    created_utc         text        NOT NULL,
-			    type                varchar(128) NOT NULL,
-			    content_type        varchar(128) NOT NULL,
+			    type                varchar({Constants.Limits.MaxTypeLength}) NOT NULL,
+			    content_type        varchar({Constants.Limits.MaxContentTypeLength}) NOT NULL,
 			    data                bytea       NOT NULL,
 			    metadata            bytea       NOT NULL,
 			    link_target_position bigint     NULL,
@@ -118,9 +118,15 @@ public sealed class PostgresStorageEngine : IStorageEngine {
 			        event_id, stream_id_internal, stream_version, position,
 			        created_utc, content_type, type, data, metadata, link_target_position
 			    )
+			    -- type is inserted UNCAST, exactly like content_type. An explicit cast to varchar(n) truncates
+			    -- silently in PostgreSQL; only an assignment cast raises 22001. This column previously carried a
+			    -- `t.type::varchar(128)` cast, so an over-long event type was quietly shortened and stored — a
+			    -- permanently wrong fact in an append-only store, and one that desynchronised the event from the
+			    -- $et- stream its link rows were written under. Length is validated at the append edge; leaving
+			    -- the assignment cast in place keeps the column an honest backstop.
 			    SELECT
 			        t.event_id, t.stream_id_internal, t.stream_version, t.msg_position,
-			        t.created_utc, t.content_type, t.type::varchar(128), t.data, t.metadata, t.link_target_position
+			        t.created_utc, t.content_type, t.type, t.data, t.metadata, t.link_target_position
 			    FROM unnest(
 			        event_id, stream_id_internal, stream_version, msg_position,
 			        created_utc, content_type, type, data, metadata, link_target_position

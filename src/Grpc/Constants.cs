@@ -100,6 +100,15 @@ public static class Constants {
 		}
 	}
 
+	// Bounds the storage schema enforces on message columns. Declared once here and consumed by BOTH the append
+	// edge (which rejects violations with InvalidArgument) and each engine's DDL, so the limit cannot drift
+	// between the validator and the columns it is meant to describe.
+	public static class Limits {
+		// messages.type and messages.content_type are bounded at this width in every engine schema.
+		public const int MaxTypeLength = 128;
+		public const int MaxContentTypeLength = 128;
+	}
+
 	public static class Headers {
 		public const string Authorization = "authorization";
 		public const string BasicScheme = "Basic";

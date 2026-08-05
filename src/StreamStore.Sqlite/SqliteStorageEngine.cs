@@ -57,7 +57,7 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 	public void ProvisionPartition(DbConnection connection, string schema, ILogger logger) {
 		using var command = connection.CreateCommand();
 		command.CommandText =
-			"""
+			$"""
 			PRAGMA journal_mode = WAL;
 			PRAGMA synchronous = NORMAL;
 			PRAGMA cache_size = -131072;
@@ -83,8 +83,8 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 			    stream_version          integer     NOT NULL CHECK (stream_version >= 0),
 			    position                integer     NOT NULL PRIMARY KEY AUTOINCREMENT,
 			    created_utc             text	    NOT NULL,
-			    type                    text		NOT NULL CHECK (LENGTH(type) <= 128),
-			    content_type            text		NOT NULL CHECK (LENGTH(content_type) <= 128),
+			    type                    text		NOT NULL CHECK (LENGTH(type) <= {Constants.Limits.MaxTypeLength}),
+			    content_type            text		NOT NULL CHECK (LENGTH(content_type) <= {Constants.Limits.MaxContentTypeLength}),
 			    data                    blob        NOT NULL,
 			    metadata                blob        NOT NULL,
 			    link_target_position    integer     NULL,
