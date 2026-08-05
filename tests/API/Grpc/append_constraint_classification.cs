@@ -22,17 +22,21 @@ public sealed class append_constraint_classification : IDisposable {
 
 	private readonly InProcessStreamsHarness _harness = new();
 
-	// An over-long event type is rejected by the store on both engines (SQLite CHECK (LENGTH(type) <= 128),
-	// Postgres varchar(128)) and by neither of the two constraints the append path branches on. Reporting it
-	// as WrongExpectedVersion would send the client off to reload and retry a write that fails identically
-	// every time.
+	// An over-long CONTENT TYPE is rejected by the store on both engines — SQLite by
+	// CHECK (LENGTH(content_type) <= 128), Postgres by the assignment cast into varchar(128) (22001) — and by
+	// neither of the two constraints the append path branches on. Reporting it as WrongExpectedVersion would
+	// send the client off to reload and retry a write that fails identically every time.
+	//
+	// Deliberately content_type and not type: streamstore_append_batch inserts type through an EXPLICIT
+	// `t.type::varchar(128)` cast, and an explicit cast to varchar(n) truncates silently in PostgreSQL instead
+	// of raising. content_type has no such cast, so it is the one over-long field both engines actually reject.
 	[Fact]
 	public async Task store_rejection_that_is_not_a_conflict_is_not_reported_as_wrong_expected_version() {
 		var stream = "constraint-check-violation";
 		await _harness.AppendAsync(stream, NoStream, A);
 
 		var ex = await Assert.ThrowsAsync<RpcException>(() =>
-			_harness.AppendRawAsync(stream, Any, new string('t', 200), "application/json", [0x01]));
+			_harness.AppendRawAsync(stream, Any, "user-event", new string('c', 200), [0x01]));
 
 		Assert.DoesNotContain("WrongExpectedVersion", ex.Status.Detail);
 		Assert.Contains("rejected the write", ex.Status.Detail);
