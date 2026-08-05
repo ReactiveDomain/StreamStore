@@ -10,6 +10,12 @@ on:
 
   pull_request:
 
+  # Manual re-run lever. A lane that hangs on a stuck runner cannot otherwise be re-run without
+
+  # cancel permission on the run, so the only remedy was pushing an empty commit to the branch.
+
+  workflow_dispatch:
+
 
 
 jobs:
