@@ -141,12 +141,18 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
 						// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
-						// same id twice in one batch), both surface as WrongExpectedVersion. On Postgres these are
-						// distinct named constraints; on SQLite both are the generic unique violation. Either way a
-						// raw provider exception must not cross the gRPC edge.
+						// same id twice in one batch), both surface as WrongExpectedVersion — on both engines these
+						// are now discriminated to the specific constraint that fired.
 						if (IsStreamVersionConstraintViolation(ex) || IsStreamEventIdConstraintViolation(ex)) {
 							responseTcs.TrySetException(RpcExceptions.WrongExpectedVersion("append",
 								streamName.ToString(), expectedVersion));
+						} else if (ex is DbException) {
+							// Every OTHER store-level rejection (CHECK, NOT NULL, foreign key, the position primary
+							// key, or any provider fault) is emphatically NOT a version conflict: reporting it as one
+							// tells the client to reload and retry a write that will never succeed. Surface it as
+							// itself — but wrapped, because a raw provider exception must not cross the gRPC edge.
+							responseTcs.TrySetException(
+								RpcExceptions.WriteRejected("append", streamName.ToString(), ex.Message));
 						} else {
 							responseTcs.TrySetException(ex);
 						}

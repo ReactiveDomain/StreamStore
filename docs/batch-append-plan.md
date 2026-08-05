@@ -60,21 +60,56 @@ A new server operation that appends to N distinct streams in **one transaction**
   1. `BeginWriteTransaction()` once.
   2. For each `(stream, expectedVersion, events)` group, run the *existing* per-stream logic —
      header lookup / cache, `VersionSatisfied` (with the same DB-reconcile fallback), soft/hard-delete
-     guards, idempotency dedupe — and `BuildAppendBatchPlan(...)` threading the shared `position`.
-     Accumulate rows (either one combined `AppendBatchPlan` or per-stream plans executed on the shared
-     command/transaction).
+     guards — and `BuildAppendBatchPlan(...)` threading the shared `position` **and the shared
+     link-stream state** (see "Two things that cannot be reused as-is" below). Accumulate rows (either
+     one combined `AppendBatchPlan` or per-stream plans executed on the shared command/transaction).
   3. Any per-stream `WrongExpectedVersion` / tombstone → roll back the whole transaction *and* the
      header-cache scope, return a failure naming the stream. **All-or-nothing** — matching the
      handler's phase-1 validation contract exactly.
   4. `Commit()` once; apply `UpdatedHeaders`, advance `writer.NextPosition` once, wake subscriptions
      once.
-- **Reuses, does not reinvent**, the per-stream version/idempotency/soft-delete/position logic — the
-  same code the single-stream path is already tested against. That is the safety argument: no new
-  correctness-critical write logic, just a wider transaction boundary.
+- **Reuses most of, but cannot simply reuse all of**, the per-stream version/soft-delete/position
+  logic. The version, soft-delete and position threading do carry over unchanged — that part of the
+  safety argument holds. The idempotency dedupe and the link-stream numbering do **not**, and both
+  break all-or-nothing if carried over as-is.
+
+#### Two things that cannot be reused as-is
+
+Both were found by review of the single-stream path; neither is hypothetical.
+
+1. **Idempotency dedupe is exception-driven and transaction-destroying.** `AppendToStreamInternal`
+   implements idempotency by letting the INSERT hit the `(stream_id_internal, event_id)` UNIQUE
+   constraint, rolling the transaction back, and re-appending a stripped batch
+   (`RetryAppendStrippingIdempotentEvents`). In the single-stream path the rollback discards exactly
+   one append, so atomicity survives. Under a **shared** multi-stream transaction it does not: group
+   #7's duplicate rolls back groups #1–#6 as well. Retrying group #7 alone commits a torn batch;
+   retrying the whole batch re-runs every group's strip logic, and `GetExistingEventIds` is scoped to
+   a single stream, so it has to be re-derived per group anyway.
+   **Required change:** probe for duplicates **before** opening the transaction (one
+   `GetExistingEventIds` per group, up front) and strip there, so the transaction body contains no
+   expected-to-fail statement. The exception-driven retry must not exist inside the batch path.
+2. **`BuildAppendBatchPlan` does not share link-stream state across calls.** `batchOverlay`,
+   `streamFinalVersion`, `streamFinalPosition` and `updatedHeaders` are locals created fresh per call.
+   Two groups carrying the same event type — or two streams in the same category — would each number
+   their `$et-`/`$ce-` link rows from the same pre-batch header, producing duplicate
+   `(stream_id_internal, stream_version)` **inside one transaction**, and group #2's `updatedHeaders`
+   would overwrite group #1's. "Same shape with more rows" is true at the row level but not across
+   `BuildAppendBatchPlan` boundaries.
+   **Required change:** hoist `batchOverlay` / `streamFinal*` / `updatedHeaders` to batch scope and
+   pass them in, so link-stream versions advance once across the whole batch. Note the `$streams`
+   index link id is deterministic from the stream name alone, so the same stream appearing in two
+   groups of one batch must be rejected or merged at request validation.
+
 - **Engine notes.** `ExecuteAppendBatch` already chunks inserts at `InsertRowsPerStatement`, so
   Postgres parameter limits are handled; a 500-aggregate batch is bounded (chunks are already 500).
   Transaction stays `Serializable` (SQLite) / the existing isolation (Postgres). One `Commit` per
   batch replaces ~500–1000.
+- **Prerequisite (landed).** Constraint classification had to be made precise before any of this is
+  safe: `SqliteStorageEngine` previously reported *every* `SQLITE_CONSTRAINT` (code 19) as both a
+  stream-version and an event-id violation, so a CHECK, FK or position-primary-key failure anywhere in
+  a batch would trigger the transaction-destroying retry above. The classifiers now discriminate by
+  extended result code plus the constraint columns SQLite names, matching Postgres' constraint-name
+  discrimination.
 
 ### Phase 2 — ReactiveDomain 0.16.x: the client + repository surface
 
@@ -109,8 +144,11 @@ A new server operation that appends to N distinct streams in **one transaction**
 
 - **Blast radius: high** — this widens the event store's write transaction boundary. Every phase
   lands behind the full append / idempotency / expected-version / soft-delete / subscription suites on
-  both backends, as reviewed changes. The all-or-nothing semantics are the same the single-stream path
-  guarantees; the risk is in the accumulation/rollback plumbing, which the conformance suite pins.
+  both backends, as reviewed changes. The all-or-nothing semantics are **not** simply inherited from
+  the single-stream path — that path achieves idempotency *by* rolling its transaction back, which is
+  precisely what a shared transaction cannot tolerate (see "Two things that cannot be reused as-is").
+  The risk is concentrated there and in the accumulation/rollback plumbing; the conformance suite pins
+  the plumbing, but the pre-flight dedupe is new logic and needs its own tests.
 - **Transaction size.** Bounded by the caller's chunk (already 500). A batch is not a place to append
   unbounded work; document the per-call ceiling.
 - **Not** a concurrency change: the writer stays serial. This raises the ceiling for a *sequential*
@@ -125,5 +163,11 @@ A new server operation that appends to N distinct streams in **one transaction**
 Design grounded in the StreamStore write path (`Streams.AppendBatch.cs`, `AppendBatchPlan`,
 `PartitionWriter`), the RD repository (`StreamStoreRepository.Save`), and the confirmed sequential
 consumer (`JournalAggregatesService`). Phase 1 is self-contained in StreamStore and independently
-testable; phases 2–3 are cross-repo and gated on Phase 1 + the RD contract decision. For review before
-any code.
+testable; phases 2–3 are cross-repo and gated on Phase 1 + the RD contract decision.
+
+**Reviewed.** The review found the Phase 1 all-or-nothing claim did not hold as written: the
+single-stream idempotency dedupe destroys the transaction it runs in, and `BuildAppendBatchPlan` does
+not share link-stream state across calls. Both are written up above as required design changes, and
+the constraint-classification prerequisite has landed. Phase 1 remains unimplemented — no
+`MultiStreamAppend` exists in `src/`; the proto's `BatchAppend` is ESDB's single-stream chunked append
+and has generated types only, no host override.

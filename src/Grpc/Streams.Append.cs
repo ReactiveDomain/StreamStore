@@ -123,8 +123,38 @@ partial class Streams {
 			return BuildWrongExpectedVersionResponse(expectedVersion, GetStreamVersion(command, streamName));
 		}
 
-		return AppendToStreamCore(writer, streamName, -2 /* Any */, newEvents);
+		var response = AppendToStreamCore(writer, streamName,
+			ShiftExpectedVersionPastDuplicates(expectedVersion, firstNew), newEvents);
+
+		// The retry ran against a SHIFTED expected version, which is an internal detail of stripping duplicates.
+		// A conflict has to be reported against the version the caller actually pinned, or the client is told it
+		// expected something it never asked for.
+		if (response.ResultCase == AppendResp.ResultOneofCase.WrongExpectedVersion) {
+			using var conflictCommand = writer.Connection.CreateCommand();
+			return BuildWrongExpectedVersionResponse(expectedVersion,
+				GetStreamVersion(conflictCommand, streamName));
+		}
+
+		return response;
 	}
+
+	// The retry re-appends only the events that are NOT already stored, so the caller's expected version has to be
+	// advanced by exactly the number of leading duplicates that were stripped — those events are already at the head.
+	// Re-appending with Any instead would be simpler and wrong: it discards the caller's optimistic-concurrency check
+	// outright, and because VersionSatisfied(-2) is unconditionally true it also disables the DB-reconcile fallback in
+	// AppendToStreamCore, so a writer working from a stale header cache never learns the real version and can commit
+	// on top of a concurrent write it never saw.
+	private static long ShiftExpectedVersionPastDuplicates(long expectedVersion, int strippedDuplicates) =>
+		expectedVersion switch {
+			// Any / StreamExists carry no revision to shift, and stripping duplicates only ever makes the stream
+			// MORE likely to exist, so both hold unchanged.
+			-2 or -4 => expectedVersion,
+			// NoStream: each stripped duplicate is an event already at the head, so the stream now sits at
+			// firstNew - 1 (which is -1, i.e. NoStream again, when nothing was stripped).
+			-1 => strippedDuplicates - 1,
+			// A concrete revision advances one per duplicate already stored.
+			_ => expectedVersion + strippedDuplicates
+		};
 
 	// Probes which of the incoming batch's event ids already exist in the stream — only those can be idempotent
 	// duplicates, so scope the query to them rather than loading the whole stream (O(batch) not O(stream length)).
