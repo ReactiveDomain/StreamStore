@@ -148,10 +148,15 @@ partial class Streams {
 		expectedVersion switch {
 			// Any / StreamExists carry no revision to shift, and stripping duplicates only ever makes the stream
 			// MORE likely to exist, so both hold unchanged.
-			-2 or -4 => expectedVersion,
-			// NoStream: each stripped duplicate is an event already at the head, so the stream now sits at
-			// firstNew - 1 (which is -1, i.e. NoStream again, when nothing was stripped).
-			-1 => strippedDuplicates - 1,
+			//
+			// NoStream is passed through deliberately rather than shifted. The only way it reaches this retry with
+			// duplicates to strip is a SOFT-DELETED stream — VersionSatisfied admits -1 there, and StreamStore
+			// preserves the pre-delete events rather than hiding them. Shifting to a concrete revision would then be
+			// measured against that preserved head and turn a working recreate into a spurious conflict. Passing it
+			// through opens no OCC hole either: unlike Any, VersionSatisfied(-1) is NOT unconditionally true, so the
+			// DB-reconcile fallback stays live. With no soft delete in play a NoStream stream has no events at all,
+			// so nothing can be stripped and this arm is the identity anyway.
+			-2 or -4 or -1 => expectedVersion,
 			// A concrete revision advances one per duplicate already stored.
 			_ => expectedVersion + strippedDuplicates
 		};
