@@ -36,17 +36,17 @@ partial class Streams {
 			byte[] jsonMetadata)>();
 
 		var size = 0;
-		// A size-limit violation is deferred rather than thrown mid-stream: on a client-streaming call, throwing
+		// A limit violation is deferred rather than thrown mid-stream: on a client-streaming call, throwing
 		// while the client is still writing half-closes the call and races the trailing status, so the client
 		// sometimes observes Cancelled instead of the InvalidArgument error. We keep reading (draining) the rest
 		// of the request stream and throw once it completes, so the client reliably receives the real status.
-		RpcException? sizeError = null;
+		RpcException? requestError = null;
 		while (await requestStream.MoveNext()) {
 			if (requestStream.Current.ContentCase != AppendReq.ContentOneofCase.ProposedMessage)
 				throw new InvalidOperationException();
 
-			if (sizeError is not null) {
-				continue; // over the limit already — drain remaining messages without processing them
+			if (requestError is not null) {
+				continue; // already rejected — drain remaining messages without processing them
 			}
 
 			var proposedMessage = requestStream.Current.ProposedMessage;
@@ -61,9 +61,25 @@ partial class Streams {
 				throw RpcExceptions.RequiredMetadataPropertyMissing(Constants.Metadata.ContentType);
 			}
 
+			// type and content-type are bounded by the messages table in every engine. Enforce the bound HERE so
+			// the column is a backstop rather than the gate: the client gets an InvalidArgument naming the
+			// offending property instead of a storage-layer fault raised at commit, and no engine gets the
+			// chance to coerce an over-long value into range on the way in.
+			if (eventType.Length > Constants.Limits.MaxTypeLength) {
+				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.Type, eventType.Length,
+					Constants.Limits.MaxTypeLength);
+				continue;
+			}
+
+			if (contentType.Length > Constants.Limits.MaxContentTypeLength) {
+				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.ContentType,
+					contentType.Length, Constants.Limits.MaxContentTypeLength);
+				continue;
+			}
+
 			var eventSize = data.Length + metadata.Length + eventType.Length;
 			if (eventSize > _maxEventSize) {
-				sizeError = RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
+				requestError = RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
 					_maxEventSize);
 				continue;
 			}
@@ -71,7 +87,7 @@ partial class Streams {
 			size += data.Length;
 
 			if (size > _maxAppendSize) {
-				sizeError = RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
+				requestError = RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
 				continue;
 			}
 
@@ -84,8 +100,8 @@ partial class Streams {
 				metadata));
 		}
 
-		if (sizeError is not null) {
-			throw sizeError;
+		if (requestError is not null) {
+			throw requestError;
 		}
 
 		var partition = ResolvePartition(context);

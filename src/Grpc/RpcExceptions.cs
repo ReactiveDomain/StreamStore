@@ -234,6 +234,13 @@ public static class RpcExceptions {
 	public static RpcException InvalidPositionException() =>
 		new(new Status(StatusCode.InvalidArgument, $"Trying to read from an invalid position."));
 
+	// A required metadata property (type / content-type) longer than the storage column that holds it. Rejected at
+	// the append edge so the client gets a clear InvalidArgument naming the property, rather than a storage-layer
+	// fault at commit time — or, on PostgreSQL before the explicit varchar cast was removed, a silent truncation.
+	public static RpcException MetadataPropertyTooLong(string metadataProperty, int length, int maxLength) =>
+		new(new Status(StatusCode.InvalidArgument,
+			$"Metadata property '{metadataProperty}' has length {length}, exceeding the maximum of {maxLength}."));
+
 	// A user-authored $> link payload that is not in the '<revision>@<stream>' form.
 	public static RpcException MalformedLinkPayload(string payload) =>
 		new(new Status(StatusCode.InvalidArgument,

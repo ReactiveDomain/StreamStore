@@ -24,6 +24,7 @@
 		<Compile Remove="..\Grpc\InProcessStreamsHarness.cs" />
 		<Compile Remove="..\Grpc\append_constraint_classification.cs" />
 		<Compile Remove="..\Grpc\append_header_cache_rollback.cs" />
+		<Compile Remove="..\Grpc\append_type_length_bounds.cs" />
 		<Compile Remove="..\Grpc\idempotency_cold_path.cs" />
 		<Compile Remove="..\Grpc\idempotent_append_lifecycle.cs" />
 		<Compile Remove="..\Grpc\in_process_link_and_marker_probes.cs" />

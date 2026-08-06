@@ -209,6 +209,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 				recorded.Id.Structured.LeastSignificantBits,
 				recorded.StreamRevision,
 				recorded.Metadata[Constants.Metadata.Type],
+				recorded.Metadata[Constants.Metadata.ContentType],
 				recorded.Data.ToByteArray()));
 		}
 
@@ -434,7 +435,8 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 
 // One delivered event from a stream read: the structured id halves (a test appends events whose two
 // halves equal the label), the stream revision, the event type and the raw payload bytes.
-internal readonly record struct ReadEventView(long IdMsb, long IdLsb, ulong Revision, string Type, byte[] Data);
+internal readonly record struct ReadEventView(
+	long IdMsb, long IdLsb, ulong Revision, string Type, string ContentType, byte[] Data);
 
 // A live stream subscription driven in-process. A background pump drains the response channel and
 // records delivered event ids (the label halves stamped on each append).
