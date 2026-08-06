@@ -58,11 +58,54 @@ public class StreamStoreReadTests {
 			var created = slice.Events[0].CreatedEpoch;
 			// This pins the UNIT and ORIGIN (Unix-ms), which is what #20 is about: ticks-since-0001 (~6.4e17)
 			// or ticks/ms-since-0001 (~6.4e13) fall many orders of magnitude outside this window. The window is
-			// deliberately a full day wide to stay agnostic to the separate Created timezone offset the host
-			// currently exhibits on the read path (Created returned in local time, not UTC) — see plan findings.
+			// deliberately a full day wide so this test stays about the unit only; the exact UTC instant
+			// (the #26 timezone-offset bug) is pinned by recorded_event_created_is_the_utc_append_instant.
 			const long oneDayMs = 24L * 60 * 60 * 1000;
 			Assert.True(created >= before - oneDayMs && created <= after + oneDayMs,
 				$"CreatedEpoch {created} is not plausible Unix-milliseconds near [{before}, {after}] (likely a ticks regression)");
+		}
+	}
+
+	[Fact]
+	public void recorded_event_created_is_the_utc_append_instant() {
+		// #26: Created/CreatedEpoch must identify the actual UTC instant of the append, not the server's
+		// local wall-clock digits relabelled as UTC. The host's read path parsed the stored "...+00:00"
+		// string with DateTimeStyles.RoundtripKind, which converts to LOCAL time, so a machine at UTC-4
+		// read events back four hours in the past. CI containers run in UTC, where that offset is zero and
+		// the bug is invisible — so shift this process's local zone for the duration of the test. The gRPC
+		// host runs in-process (WebDbConnectionFixture), so its parse path sees the shifted zone and a
+		// RoundtripKind regression fails here even in UTC CI. (Windows ignores TZ; there the test still
+		// pins Created against the UTC append window using the machine's own zone.)
+		var originalTz = Environment.GetEnvironmentVariable("TZ");
+		try {
+			Environment.SetEnvironmentVariable("TZ", "Australia/Brisbane"); // UTC+10, no DST
+			TimeZoneInfo.ClearCachedData();
+
+			foreach (var conn in _stores) {
+				var streamName = $"UtcInstantTest-{Guid.NewGuid()}";
+				var before = DateTime.UtcNow;
+				conn.AppendToStream(streamName, ExpectedVersion.Any, null, _serializer.Serialize(new ReadTestTestEvent(0)));
+				var after = DateTime.UtcNow;
+
+				var slice = conn.ReadStreamForward(streamName, 0, 1);
+				var evt = Assert.Single(slice.Events);
+
+				// A five-minute tolerance absorbs clock skew against an external server while staying far
+				// below any plausible timezone offset (the smallest in use is 30 minutes).
+				var lo = before.AddMinutes(-5);
+				var hi = after.AddMinutes(5);
+
+				Assert.Equal(DateTimeKind.Utc, evt.Created.Kind);
+				Assert.True(evt.Created >= lo && evt.Created <= hi,
+					$"Created {evt.Created:O} is outside the UTC append window [{before:O}, {after:O}] — offset {(evt.Created - before).TotalHours:F2} h suggests a local-time parse regression (#26)");
+
+				var epochInstant = DateTime.UnixEpoch.AddMilliseconds(evt.CreatedEpoch);
+				Assert.True(epochInstant >= lo && epochInstant <= hi,
+					$"CreatedEpoch {evt.CreatedEpoch} ({epochInstant:O}) is outside the UTC append window [{before:O}, {after:O}] — offset {(epochInstant - before).TotalHours:F2} h suggests a local-time parse regression (#26)");
+			}
+		} finally {
+			Environment.SetEnvironmentVariable("TZ", originalTz);
+			TimeZoneInfo.ClearCachedData();
 		}
 	}
 

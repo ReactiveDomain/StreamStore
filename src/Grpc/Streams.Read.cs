@@ -190,8 +190,11 @@ partial class Streams {
 
 	private static DateTime ReadCreatedUtc(DbDataReader reader, int ordinal) =>
 		reader.GetValue(ordinal) switch {
-			DateTime dt => DateTime.SpecifyKind(dt, DateTimeKind.Utc),
-			string s => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+			// A Local kind must be converted, not relabelled; Unspecified carries UTC digits per the column contract.
+			DateTime dt => dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : DateTime.SpecifyKind(dt, DateTimeKind.Utc),
+			// The column stores "O"-format strings with an explicit offset ("...+00:00"). DateTime.Parse with
+			// RoundtripKind converts those to LOCAL time (#26); parse as DateTimeOffset and take the UTC instant.
+			string s => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).UtcDateTime,
 			_ => throw new InvalidOperationException($"Unexpected created_utc value at ordinal {ordinal}.")
 		};
 
