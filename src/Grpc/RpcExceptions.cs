@@ -114,6 +114,18 @@ public static class RpcExceptions {
 				{Constants.Exceptions.ActualVersion, actualVersion?.ToString() ?? string.Empty}
 			});
 
+	// A write the store rejected for a reason that is NOT an expected-version / idempotency conflict — a CHECK or
+	// NOT NULL violation, a foreign key, the position primary key, or any other provider fault. Deliberately not
+	// WrongExpectedVersion: the client cannot resolve this by reloading and retrying, so it must not be told to.
+	public static RpcException WriteRejected(string operation, string streamName, string reason) =>
+		new(
+			new Status(
+				StatusCode.FailedPrecondition,
+				$"{operation} failed. The store rejected the write. Stream: {streamName}, Reason: {reason}"),
+			new Metadata {
+				{Constants.Exceptions.StreamName, streamName}
+			});
+
 	public static RpcException MaxAppendEventSizeExceeded(string eventId, int proposedEventSize, int maxAppendEventSize) =>
 		new(
 			new Status(StatusCode.InvalidArgument, $"Event with Id: {eventId}, Size: {proposedEventSize}, exceeds Maximum Append Event Size of {maxAppendEventSize}."),

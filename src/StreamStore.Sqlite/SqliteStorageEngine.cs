@@ -125,9 +125,29 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 		""";
 
 	// ── Error classification ─────────────────────────────────────────────────────────────────────────────────────
-	public bool IsUniqueConstraintViolation(Exception ex) => ex is SqliteException { SqliteErrorCode: 19 };
-	public bool IsStreamVersionConstraintViolation(Exception ex) => IsUniqueConstraintViolation(ex);
-	public bool IsStreamEventIdConstraintViolation(Exception ex) => IsUniqueConstraintViolation(ex);
+	// SQLITE_CONSTRAINT (19) is the code for EVERY constraint failure — UNIQUE, PRIMARY KEY, CHECK, NOT NULL,
+	// FOREIGN KEY alike — so the bare code cannot tell the two constraints the append path branches on apart.
+	// Postgres discriminates by ConstraintName; SQLite carries the equivalent detail in the extended result code
+	// plus the column list it names in the message ("UNIQUE constraint failed: messages.stream_id_internal,
+	// messages.event_id"). Match on both so only the intended constraint routes to the intended handler:
+	// a stream_version clash is an expected-version conflict, an event_id clash is an idempotent re-send, and
+	// anything else (CHECK, FK, the position primary key) is neither and must not be mistaken for either.
+	private const int SqliteConstraint = 19;
+	private const int SqliteConstraintUnique = 2067;
+
+	public bool IsUniqueConstraintViolation(Exception ex) => ex is SqliteException { SqliteErrorCode: SqliteConstraint };
+
+	public bool IsStreamVersionConstraintViolation(Exception ex) =>
+		IsUniqueViolationOnColumn(ex, "messages.stream_version");
+
+	public bool IsStreamEventIdConstraintViolation(Exception ex) =>
+		IsUniqueViolationOnColumn(ex, "messages.event_id");
+
+	// The message text is SQLite's only channel for which UNIQUE index fired; the extended code narrows the match
+	// to UNIQUE first so a CHECK constraint that happens to mention a column name can never be misread as one.
+	private static bool IsUniqueViolationOnColumn(Exception ex, string qualifiedColumn) =>
+		ex is SqliteException { SqliteErrorCode: SqliteConstraint, SqliteExtendedErrorCode: SqliteConstraintUnique } sqlite
+		&& sqlite.Message.Contains(qualifiedColumn, StringComparison.Ordinal);
 
 	// ── Append batch execution ───────────────────────────────────────────────────────────────────────────────────
 	public void ExecuteAppendBatch(DbCommand command, AppendBatchPlan plan, ILogger logger) {

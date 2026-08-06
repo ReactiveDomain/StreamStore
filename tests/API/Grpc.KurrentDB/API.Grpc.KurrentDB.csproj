@@ -22,6 +22,7 @@
 		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
 		<Compile Include="..\Grpc\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
 		<Compile Remove="..\Grpc\InProcessStreamsHarness.cs" />
+		<Compile Remove="..\Grpc\append_constraint_classification.cs" />
 		<Compile Remove="..\Grpc\append_header_cache_rollback.cs" />
 		<Compile Remove="..\Grpc\idempotency_cold_path.cs" />
 		<Compile Remove="..\Grpc\idempotent_append_lifecycle.cs" />
