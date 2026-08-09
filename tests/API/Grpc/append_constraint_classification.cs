@@ -22,16 +22,25 @@ public sealed class append_constraint_classification : IDisposable {
 
 	private readonly InProcessStreamsHarness _harness = new();
 
-	// An over-long CONTENT TYPE is rejected by the store on both engines — SQLite by
-	// CHECK (LENGTH(content_type) <= 128), Postgres by the assignment cast into varchar(128) (22001) — and by
-	// neither of the two constraints the append path branches on. Reporting it as WrongExpectedVersion would
-	// send the client off to reload and retry a write that fails identically every time.
+	// An over-long CONTENT TYPE is a rejection that is neither of the two constraints the append path branches
+	// on. Reporting it as WrongExpectedVersion would send the client off to reload and retry a write that fails
+	// identically every time.
 	//
-	// Deliberately content_type and not type: streamstore_append_batch inserts type through an EXPLICIT
-	// `t.type::varchar(128)` cast, and an explicit cast to varchar(n) truncates silently in PostgreSQL instead
-	// of raising. content_type has no such cast, so it is the one over-long field both engines actually reject.
+	// This test was written when the bound was enforced only by the messages table, so the rejection surfaced
+	// from the store at commit. #29 moved the gate to the append edge (Constants.Limits, validated in
+	// Streams.Append) precisely so no engine gets the chance to coerce an over-long value into range, which
+	// makes the column a backstop the public append API can no longer reach. The end-to-end property asserted
+	// here is unchanged and is what matters — a non-conflict rejection is refused cleanly, is never dressed up
+	// as a version conflict, and leaves the writer healthy — only the layer that refuses it has moved, so the
+	// assertion now names the edge's InvalidArgument instead of the store's commit-time fault.
+	//
+	// The store-layer classification itself is still exercised directly, against the real schema and below the
+	// edge validator, by sqlite_constraint_classification: it injects SQL straight into the messages table, so
+	// an over-long type and a duplicate position still reach the engine and are both asserted to be neither
+	// constraint. That is now the only coverage of the "neither" branch — postgres_constraint_routing pins the
+	// version-conflict and duplicate-event-id branches only.
 	[Fact]
-	public async Task store_rejection_that_is_not_a_conflict_is_not_reported_as_wrong_expected_version() {
+	public async Task rejection_that_is_not_a_conflict_is_not_reported_as_wrong_expected_version() {
 		var stream = "constraint-check-violation";
 		await _harness.AppendAsync(stream, NoStream, A);
 
@@ -39,7 +48,8 @@ public sealed class append_constraint_classification : IDisposable {
 			_harness.AppendRawAsync(stream, Any, "user-event", new string('c', 200), [0x01]));
 
 		Assert.DoesNotContain("WrongExpectedVersion", ex.Status.Detail);
-		Assert.Contains("rejected the write", ex.Status.Detail);
+		Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+		Assert.Contains(Constants.Metadata.ContentType, ex.Status.Detail);
 
 		// The failed append left nothing behind, and the write loop is still serving.
 		Assert.Equal(new long[] { A }, (await _harness.ReadStreamAsync(stream)).Select(e => e.IdMsb));
