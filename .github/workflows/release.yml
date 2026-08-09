@@ -48,6 +48,10 @@ jobs:
   pack-and-push:
     runs-on: ubuntu-latest
     needs: test
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # OIDC token for the nuget.org Trusted Publishing exchange
     env:
       # Gates the event-systems mirror steps: secrets are not usable in `if:` directly,
       # so the secret is lifted into job env and the steps test that. Empty on forks.
@@ -67,6 +71,44 @@ jobs:
       - name: Mirror packages to event-systems
         if: env.EVENT_SYSTEMS_PACKAGES_TOKEN != ''
         run: dotnet nuget push ./nupkgs/*.nupkg --source https://nuget.pkg.github.com/event-systems/index.json --api-key "$EVENT_SYSTEMS_PACKAGES_TOKEN" --skip-duplicate
+      # nuget.org publish via Trusted Publishing: the job's OIDC token is exchanged for a
+      # 1-hour API key under the condron account's policy for this repo+workflow — no stored
+      # secret. The temp key carries the account's full scopes, so it can unlist as well.
+      - name: NuGet login (OIDC → temp API key)
+        if: github.repository == 'ReactiveDomain/StreamStore'
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: condron
+      # Push, then immediately unlist: versions stay restorable anonymously by exact
+      # id+version (no token, no private feed) but never appear in search results.
+      # On nuget.org "delete" only unlists — nothing is ever removed.
+      - name: Publish to nuget.org
+        if: steps.nuget-login.outputs.NUGET_API_KEY != ''
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push ./nupkgs/*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+      - name: Unlist on nuget.org
+        if: steps.nuget-login.outputs.NUGET_API_KEY != ''
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for pkg in ./nupkgs/*."$version".nupkg; do
+            id="$(basename "$pkg" ".$version.nupkg")"
+            # nuget.org validates asynchronously: a just-pushed version 404s from the
+            # delete endpoint until indexed (typically a few minutes), so retry.
+            for attempt in $(seq 1 20); do
+              if dotnet nuget delete "$id" "$version" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --non-interactive; then
+                break
+              fi
+              if [ "$attempt" -eq 20 ]; then
+                echo "::error::failed to unlist $id $version"
+                exit 1
+              fi
+              sleep 30
+            done
+          done
 
   docker:
     runs-on: ubuntu-latest
