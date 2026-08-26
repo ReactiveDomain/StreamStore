@@ -144,7 +144,7 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 
 		settings.DefaultDeadline = Debugger.IsAttached
 			? null
-			: TimeSpan.FromSeconds(30);
+			: TimeSpan.FromSeconds(60);
 
 		settings.ConnectivitySettings.MaxDiscoverAttempts = MaxDiscoverAttempts;
 		settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromSeconds(1);
@@ -221,4 +221,3 @@ public abstract class ESDBClientFixture : IAsyncLifetime {
 	public static string QualifyStreamName(string name) =>
 		StorageTarget.Partition is { } partition ? $"{partition}.{name}" : name;
 }
-

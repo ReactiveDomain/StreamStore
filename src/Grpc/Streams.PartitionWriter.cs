@@ -13,7 +13,7 @@ partial class Streams {
 	// expected-version). On Postgres each writer holds a schema-keyed advisory lock; SQLite has a single writer.
 	private sealed class PartitionWriter : IDisposable {
 		private readonly Streams _owner;
-		private readonly long? _lockKey;
+		private readonly DbConnection? _lifetimeLockConnection;
 		private readonly CancellationToken _ct;
 		private DbConnection? _connection;
 		private int _acceptWrites = 1;
@@ -32,20 +32,21 @@ partial class Streams {
 		private readonly LruHeaderCache _headerCache;
 		public ConcurrentDictionary<Guid, SemaphoreSlim> Subscriptions { get; } = new();
 
-		public PartitionWriter(Streams owner, string schema, long? lockKey,
-			long initialPosition, int headerCacheCapacity, CancellationToken ct) {
+		public PartitionWriter(Streams owner, string schema, long initialPosition, int headerCacheCapacity,
+			CancellationToken ct, DbConnection? lifetimeLockConnection) {
 			_owner = owner;
 			Schema = schema;
-			_lockKey = lockKey;
 			NextPosition = initialPosition;
 			_headerCache = new LruHeaderCache(headerCacheCapacity);
 			_ct = ct;
+			_lifetimeLockConnection = lifetimeLockConnection;
 		}
 
 		public void Start() => _ = RunLoop();
 
 		public ValueTask Enqueue(WriteMessage message) {
-			if (message is not WriteMessage.StopAcceptingWrites && Volatile.Read(ref _acceptWrites) == 0) {
+			if (message is WriteMessage.Append or WriteMessage.Delete or WriteMessage.Tombstone
+			    && Volatile.Read(ref _acceptWrites) == 0) {
 				throw new InvalidOperationException("This writer is no longer accepting writes.");
 			}
 
@@ -54,7 +55,7 @@ partial class Streams {
 
 		private async Task RunLoop() {
 			await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
-				using var connection = _owner.OpenWriteConnection(Schema, _lockKey);
+				using var connection = _owner.OpenWriteConnection(Schema, acquireLock: null);
 				_connection = connection;
 				try {
 					_owner.ProcessWriteMessage(this, message);
@@ -141,6 +142,7 @@ partial class Streams {
 
 		public void Dispose() {
 			_writes.Writer.TryComplete();
+			_lifetimeLockConnection?.Dispose();
 		}
 
 		// Bounded LRU of stream headers, capping what was previously unbounded growth (one entry per distinct

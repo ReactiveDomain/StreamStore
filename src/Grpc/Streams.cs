@@ -110,11 +110,20 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 
 	private PartitionWriter CreateWriter(string schema) {
 		var lockKey = _engine.ComputeWriterLockKey(schema);
-		using var connection = OpenWriteConnection(schema, acquireLock: lockKey, provisionSchema: true);
-		using var command = connection.CreateCommand();
-		var initialPosition = ReadGlobalMaxPosition(command);
-		var writer = new PartitionWriter(this, schema, lockKey, initialPosition,
-			_headerCacheCapacity, _cts.Token);
+		DbConnection? lifetimeLockConnection = null;
+		long initialPosition;
+		if (lockKey is { } key) {
+			lifetimeLockConnection = OpenWriteConnection(schema, acquireLock: key, provisionSchema: true);
+			using var command = lifetimeLockConnection.CreateCommand();
+			initialPosition = ReadGlobalMaxPosition(command);
+		} else {
+			using var connection = OpenWriteConnection(schema, acquireLock: null, provisionSchema: true);
+			using var command = connection.CreateCommand();
+			initialPosition = ReadGlobalMaxPosition(command);
+		}
+
+		var writer = new PartitionWriter(this, schema, initialPosition,
+			_headerCacheCapacity, _cts.Token, lifetimeLockConnection);
 		writer.Start();
 		return writer;
 	}

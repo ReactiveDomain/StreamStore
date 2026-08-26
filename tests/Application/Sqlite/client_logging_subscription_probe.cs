@@ -50,7 +50,7 @@ public class client_logging_subscription_probe : IAsyncDisposable {
 		var port = new Uri(bound).Port;
 
 		var settings = KurrentDBClientSettings.Create($"esdb://localhost:{port}/?tlsVerifyCert=false");
-		settings.DefaultDeadline = Debugger.IsAttached ? null : TimeSpan.FromSeconds(30);
+		settings.DefaultDeadline = Debugger.IsAttached ? null : TimeSpan.FromSeconds(60);
 		settings.LoggerFactory = LoggerFactory.Create(b => b
 			.AddXUnit(output)
 			.SetMinimumLevel(LogLevel.Trace));

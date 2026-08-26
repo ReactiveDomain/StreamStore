@@ -16,8 +16,8 @@ partial class Streams {
 	}
 
 	private void TakeBackupInternal(FileInfo backupFile) {
-		using var connection = OpenWriteConnection(DefaultSchema, acquireLock: _engine.ComputeWriterLockKey(DefaultSchema));
-		_engine.Backup(connection, backupFile, _logger);
+		using var connection = OpenWriteConnection(DefaultSchema, acquireLock: null);
+		_engine.Backup(connection is WriteConnectionLease lease ? lease.InnerConnection : connection, backupFile, _logger);
 	}
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
