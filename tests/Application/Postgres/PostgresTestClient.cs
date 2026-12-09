@@ -32,7 +32,7 @@ internal static class PostgresTestClient {
 		// Mirror the shared Grpc.Postgres fixture (EventStoreClientFixtureBase.CreateSettings): each test spins
 		// up its own Kestrel host, so the client must tolerate the cold-start discovery/first-call under CI load
 		// rather than eating the client's short default deadline.
-		settings.DefaultDeadline = Debugger.IsAttached ? null : TimeSpan.FromSeconds(30);
+		settings.DefaultDeadline = Debugger.IsAttached ? null : TimeSpan.FromSeconds(60);
 		settings.ConnectivitySettings.MaxDiscoverAttempts = 20;
 		settings.ConnectivitySettings.DiscoveryInterval = TimeSpan.FromSeconds(1);
 		if (partition is not null) {

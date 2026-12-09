@@ -2,6 +2,7 @@
 
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
+		<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
 		<RootNamespace>ReactiveDomain.StreamStore</RootNamespace>
 		<AssemblyName>ReactiveDomain.StreamStore</AssemblyName>
 		<Nullable>enable</Nullable>

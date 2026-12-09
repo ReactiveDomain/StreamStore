@@ -276,6 +276,8 @@ public sealed class PostgresStorageEngine : IStorageEngine {
 			"TakeBackup is not supported on PostgreSQL. Use pg_dump or your platform backup tooling.");
 	}
 
+	public void OnWriteSucceeded(DbConnection connection) { }
+
 	public void Dispose() {
 		_dataSource.Dispose();
 	}

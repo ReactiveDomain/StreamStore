@@ -48,4 +48,7 @@ public interface IStorageEngine : IDisposable {
 
 	// ── Backup ───────────────────────────────────────────────────────────────────────────────────────────────────
 	void Backup(DbConnection writeConnection, FileInfo backupFile, ILogger logger);
+
+	// ── Write lifecycle ───────────────────────────────────────────────────────────────────────────────────────────
+	void OnWriteSucceeded(DbConnection connection);
 }

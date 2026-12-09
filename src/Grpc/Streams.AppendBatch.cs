@@ -27,8 +27,13 @@ partial class Streams {
 
 		if (events.Count == 0) {
 			using var emptyCommand = writer.Connection.CreateCommand();
-			var (_, emptyRevision, emptyPosition, emptyState) =
-				GetOrCreateStreamHeader(writer, emptyCommand, streamName);
+			var (emptyRevision, emptyDeleted, _, emptySoftDeleted) = GetStreamReadState(emptyCommand, streamName);
+			var emptyPosition = CurrentGlobalPosition(writer, emptyCommand);
+			var emptyState = emptyDeleted
+				? Constants.Streams.StateHardDeleted
+				: emptySoftDeleted
+					? Constants.Streams.StateSoftDeleted
+					: Constants.Streams.StateActive;
 
 			// This path serves both genuine zero-event appends and the idempotent-retry re-entry after every
 			// proposed event was stripped as a duplicate. Either way nothing is written, so nothing can un-delete
@@ -167,6 +172,7 @@ partial class Streams {
 			}
 
 			transaction.Commit();
+			writer.NotifyWriteSucceeded();
 			CommitWritePosition(writer, position);
 
 			RollbackStreamHeaderCacheScope(writer);
