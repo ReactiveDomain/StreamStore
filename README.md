@@ -10,6 +10,11 @@ Clients talk to it with the standard [`KurrentDB.Client`](https://www.nuget.org/
 
 Distributed as **NuGet packages** on the ReactiveDomain GitHub Packages feed, and as a **Docker image** on GHCR.
 
+## Disclaimer and caution
+This tool is designed to support development activities by teams that understand and are prepared to actively support the tool *when* things break.
+It is not certified for any use and users assume all risk.
+For production cases we strongly recommend [KurrentDB](https://kurrentdb.kurrent.io/kurrentdb)
+
 ## Releases
 
 **Latest: `v0.4.0`** — cut by the [release workflow](.github/workflows/release.yml) on every `v*` tag; the
