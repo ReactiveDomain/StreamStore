@@ -60,7 +60,9 @@ tests adapted to filter them out via `AsResolvedTestEvents()`).
 
 ### Semantic notes (intentional but worth recording)
 
-- **Idempotency is event-id-keyed, not positional** (diverges from ESDB; documented in `Streams.Append.cs`).
+- **Idempotency is event-id-keyed** (documented in `Streams.Append.cs`). A pinned version that no longer matches is also
+  checked positionally, as ESDB does, so a retried append succeeds. The remaining divergence: re-sending a stored id at
+  the matching tail revision is a no-op here, where ESDB stores a second copy.
   Recovery runs in a second, non-atomic transaction against a possibly-stale tail; the `UNIQUE` constraint
   still prevents duplicates. Acceptable trade-off, clearly stated.
 - **`$all` includes `$et-`/`$ce-` link events** ("projections always on"). This is a deliberate fork from a
