@@ -9,7 +9,10 @@ using Uuid = KurrentDB.Client.Uuid;
 namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
-	public override async Task<AppendResp> Append(
+	public override Task<AppendResp> Append(IAsyncStreamReader<AppendReq> requestStream, ServerCallContext context) =>
+		RequestDrain.RejectAfterRequest(requestStream, context, () => AppendRequest(requestStream, context));
+
+	private async Task<AppendResp> AppendRequest(
 		IAsyncStreamReader<AppendReq> requestStream,
 		ServerCallContext context) {
 		if (!await requestStream.MoveNext())
