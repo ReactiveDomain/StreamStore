@@ -15,6 +15,9 @@ public class WriteConnectionProbe : DispatchProxy {
 	// Runs before each engine call with the member's name, so a test can block or fail the write at that point.
 	public Action<string>? Before { get; set; }
 
+	// Supplies the writer's next connections in place of the engine's.
+	public Func<DbConnection>? ConnectInstead { get; set; }
+
 	private DbConnection? _latest;
 
 	public static (IStorageEngine Engine, WriteConnectionProbe Probe) Around(IStorageEngine inner) {
@@ -38,6 +41,10 @@ public class WriteConnectionProbe : DispatchProxy {
 			Interlocked.Increment(ref _requested);
 			if (_down) {
 				throw new StoreUnreachableException();
+			}
+
+			if (ConnectInstead is { } connect) {
+				return connect();
 			}
 		}
 

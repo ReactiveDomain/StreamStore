@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Threading.Channels;
 using Grpc.Core;
 using KurrentDB.Client;
@@ -23,6 +24,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	private readonly int _maxEventSize;
 	private readonly CancellationTokenSource _cts = new();
 	private int _disposed;
+	private static readonly TimeSpan WriterStopTimeout = TimeSpan.FromSeconds(5);
 	private readonly Func<DbConnection> _readConnectionFactory;
 
 	// Each partition (schema) has its own writer; reads/writes route to one by the `streamstore-partition` header.
@@ -224,7 +226,11 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		return true;
 	}
 
+	// ResponseTcs must run continuations asynchronously: a caller resumed on the write loop could dispose the store,
+	// and Dispose waits for that loop.
 	private abstract record WriteMessage {
+		public long EnqueuedAt { get; set; }
+
 		// No effect once the request has been answered.
 		public abstract void Fail(Exception exception);
 
@@ -268,8 +274,16 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 			return;
 		}
 
-		foreach (var writer in _writers.Values) {
-			writer.Dispose();
+		// Stopped together and then awaited against one deadline, so shutdown time does not grow with the partitions.
+		var writers = _writers.Values.ToArray();
+		foreach (var writer in writers) {
+			writer.Stop();
+		}
+
+		var stopping = Stopwatch.StartNew();
+		foreach (var writer in writers) {
+			var remaining = WriterStopTimeout - stopping.Elapsed;
+			writer.WaitForStop(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
 		}
 
 		_engine.Dispose();

@@ -53,7 +53,9 @@ public sealed class SqliteStorageEngine : IStorageEngine {
 	}
 
 	// ── Partition provisioning ────────────────────────────────────────────────────────────────────────────────────
-	public void PreparePartitionConnection(DbConnection connection, string schema) {
+	public void PreparePartitionConnection(DbConnection connection, string schema) { }
+
+	public void PrepareWriteConnection(DbConnection connection, string schema) {
 		// These settings last only as long as the connection, so every write connection needs them. journal_mode is
 		// stored in the database file and is set once, by ProvisionPartition.
 		using var command = connection.CreateCommand();

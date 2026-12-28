@@ -19,7 +19,10 @@ public interface IStorageEngine : IDisposable {
 	DbConnection OpenReadConnection();
 
 	// ── Partition provisioning ────────────────────────────────────────────────────────────────────────────────────
+	/// <summary>Points an open connection at a partition. Runs on every read, so it must stay cheap.</summary>
 	void PreparePartitionConnection(DbConnection connection, string schema);
+	/// <summary>Prepares a newly opened write connection: selects its partition and applies any write-only settings.</summary>
+	void PrepareWriteConnection(DbConnection connection, string schema) => PreparePartitionConnection(connection, schema);
 	void ProvisionPartition(DbConnection connection, string schema, ILogger logger);
 
 	// ── Writer lock ──────────────────────────────────────────────────────────────────────────────────────────────

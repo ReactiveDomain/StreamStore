@@ -10,13 +10,13 @@ partial class Streams {
 				"TakeBackup is not supported on PostgreSQL. Use pg_dump or your platform backup tooling."));
 		}
 
-		var tcs = new TaskCompletionSource();
+		var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		await DefaultWriter.Enqueue(new WriteMessage.TakeBackup(backupFile, tcs));
 		await tcs.Task;
 	}
 
 	public async Task StopAcceptingWrites(CancellationToken cancellationToken) {
-		var tcs = new TaskCompletionSource();
+		var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		await DefaultWriter.Enqueue(new WriteMessage.StopAcceptingWrites(tcs));
 		await tcs.Task;
 	}

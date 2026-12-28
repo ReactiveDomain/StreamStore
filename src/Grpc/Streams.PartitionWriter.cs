@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Threading.Channels;
 
 // ReSharper disable once CheckNamespace
@@ -11,14 +12,15 @@ partial class Streams {
 	// stream-header cache and position counter, and the subscriptions to wake. Writers for different schemas run
 	// concurrently; within a schema the single loop preserves ordering (position primary key / expected-version). On
 	// Postgres each writer holds a schema-keyed advisory lock; SQLite has a single writer.
-	private sealed class PartitionWriter : IDisposable {
+	private sealed class PartitionWriter {
 		private readonly Streams _owner;
 		private readonly long? _lockKey;
 		private readonly CancellationToken _ct;
-		// Guards opening and closing the connection against a concurrent Dispose.
-		private readonly object _connectionGate = new();
-		private DbConnection? _connection;
-		private bool _disposed;
+		private readonly CancellationTokenSource _stopping = new();
+		private Task _loop = Task.CompletedTask;
+		// Opened and closed only by the write loop once it has started; WaitForStop closes it only to break off a stuck write.
+		private volatile DbConnection? _connection;
+		private (long At, string Reason)? _lastOpenFailure;
 		private int _acceptWrites = 1;
 
 		private readonly Channel<WriteMessage> _writes = Channel.CreateBounded<WriteMessage>(
@@ -44,11 +46,20 @@ partial class Streams {
 		}
 
 		public void Provision() {
-			OpenConnection(provisionSchema: true);
+			var connection = _owner._engine.CreateWriteConnection(Schema);
+			try {
+				connection.Open();
+				PrepareConnection(connection, provisionSchema: true);
+			} catch {
+				connection.Dispose();
+				throw;
+			}
+
+			_connection = connection;
 			ReleaseUnlockedConnection();
 		}
 
-		public void Start() => _ = RunLoop();
+		public void Start() => _loop = RunLoop();
 
 		public ValueTask Enqueue(WriteMessage message) {
 			if (message is WriteMessage.Append or WriteMessage.Delete or WriteMessage.Tombstone or WriteMessage.Scavenge
@@ -56,19 +67,26 @@ partial class Streams {
 				throw new InvalidOperationException("This writer is no longer accepting writes.");
 			}
 
+			message.EnqueuedAt = Stopwatch.GetTimestamp();
 			return _writes.Writer.WriteAsync(message, _ct);
 		}
 
 		private async Task RunLoop() {
 			try {
-				await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
+				// Without ConfigureAwait(false) the loop could need the very thread that is blocked in WaitForStop.
+				await foreach (var message in _writes.Reader.ReadAllAsync().ConfigureAwait(false)) {
 					// Nothing observes this task: an exception that escaped would end the loop and leave every later
 					// write waiting forever, so each failure is reported to the request that hit it.
 					try {
-						OpenConnection();
+						// Needs no connection, and must work when the store is unreachable: that is when a node is fenced.
+						if (message is not WriteMessage.StopAcceptingWrites) {
+							await OpenConnection(message.EnqueuedAt).ConfigureAwait(false);
+						}
+
+						_stopping.Token.ThrowIfCancellationRequested();
 					} catch (Exception ex) {
-						_owner._logger.LogError(ex, "Could not open the write connection for schema {schema}", Schema);
-						message.Fail(RpcExceptions.WriterUnavailable(Schema, ex.Message));
+						message.Fail(RpcExceptions.WriterUnavailable(Schema,
+							_stopping.IsCancellationRequested ? "The store is shutting down." : ex.Message));
 						continue;
 					}
 
@@ -83,66 +101,96 @@ partial class Streams {
 					}
 				}
 			} finally {
-				// Shutdown can cancel the loop with a write still queued.
-				while (_writes.Reader.TryRead(out var abandoned)) {
-					abandoned.Fail(RpcExceptions.WriterUnavailable(Schema, "The store is shutting down."));
-				}
+				ReleaseWriterLock();
+				CloseConnection();
 			}
 		}
 
 		// With a writer lock, the connection that holds it is the one that writes and is kept for the writer's life:
 		// the lock belongs to the session, so writing on any other connection would carry on after the lock was lost.
-		private void OpenConnection(bool provisionSchema = false) {
-			lock (_connectionGate) {
-				ObjectDisposedException.ThrowIf(_disposed, this);
-				if (_connection is { State: ConnectionState.Open }) {
-					return;
+		private async Task OpenConnection(long neededSince) {
+			if (_connection is { State: ConnectionState.Open }) {
+				return;
+			}
+
+			// An attempt can take the full connect timeout, so its failure answers every write that was already waiting.
+			// A later write tries again.
+			if (_lastOpenFailure is { } failure && neededSince <= failure.At) {
+				throw new InvalidOperationException(failure.Reason);
+			}
+
+			CloseConnection();
+			DbConnection? connection = null;
+			var opening = Task.CompletedTask;
+			try {
+				connection = _owner._engine.CreateWriteConnection(Schema);
+				opening = connection.OpenAsync(_stopping.Token);
+				// Npgsql does not observe the token while it waits for the server's first reply.
+				await opening.WaitAsync(_stopping.Token).ConfigureAwait(false);
+				PrepareConnection(connection, provisionSchema: false);
+			} catch (Exception ex) {
+				// An abandoned attempt may still be running, and holds no lock.
+				_ = opening.ContinueWith(attempt => {
+					_ = attempt.Exception;
+					connection?.Dispose();
+				}, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+				if (!_stopping.IsCancellationRequested) {
+					_owner._logger.LogError(ex, "Could not open the write connection for schema {schema}", Schema);
 				}
 
-				_connection?.Dispose();
-				_connection = null;
+				_lastOpenFailure = (Stopwatch.GetTimestamp(), ex.Message);
+				throw;
+			}
 
-				var connection = _owner._engine.CreateWriteConnection(Schema);
-				try {
-					connection.Open();
-					_owner._engine.PreparePartitionConnection(connection, Schema);
-					if (provisionSchema) {
-						_owner._engine.ProvisionPartition(connection, Schema, _owner._logger);
-					}
+			_lastOpenFailure = null;
+			_connection = connection;
+		}
 
-					if (_lockKey is { } key) {
-						_owner._engine.AcquireWriterLock(connection, key, Schema, _owner._logger);
-					}
+		private void PrepareConnection(DbConnection connection, bool provisionSchema) {
+			_owner._engine.PrepareWriteConnection(connection, Schema);
+			if (provisionSchema) {
+				_owner._engine.ProvisionPartition(connection, Schema, _owner._logger);
+			}
 
-					// While the lock was not held another instance may have written, and a commit whose
-					// acknowledgement was lost may have landed: nothing remembered about the store can be trusted.
-					if (provisionSchema || _lockKey is not null) {
-						using var command = connection.CreateCommand();
-						NextPosition = _owner.ReadGlobalMaxPosition(command);
-						_headerCache.Clear();
-					}
-				} catch {
-					connection.Dispose();
-					throw;
-				}
+			if (_lockKey is { } key) {
+				_owner._engine.AcquireWriterLock(connection, key, Schema, _owner._logger);
+			}
 
-				_connection = connection;
+			// While the lock was not held another instance may have written, and a commit whose
+			// acknowledgement was lost may have landed: nothing remembered about the store can be trusted.
+			if (provisionSchema || _lockKey is not null) {
+				using var command = connection.CreateCommand();
+				// Scavenge can have deleted the newest rows, and subscribers already hold those positions.
+				NextPosition = Math.Max(NextPosition, _owner.ReadGlobalMaxPosition(command));
+				_headerCache.Clear();
 			}
 		}
 
 		private void ReleaseUnlockedConnection() {
-			if (_lockKey is not null) {
+			if (_lockKey is null) {
+				CloseConnection();
+			}
+		}
+
+		private void CloseConnection() {
+			try {
+				_connection?.Dispose();
+			} catch (Exception ex) {
+				_owner._logger.LogWarning(ex, "Failed to release the write connection for schema {schema}.", Schema);
+			}
+
+			_connection = null;
+		}
+
+		private void ReleaseWriterLock() {
+			if (_lockKey is not { } key || _connection is not { State: ConnectionState.Open } connection) {
 				return;
 			}
 
-			lock (_connectionGate) {
-				try {
-					_connection?.Dispose();
-				} catch (Exception ex) {
-					_owner._logger.LogWarning(ex, "Failed to release the write connection for schema {schema}.", Schema);
-				}
-
-				_connection = null;
+			try {
+				_owner._engine.ReleaseWriterLock(connection, key, _owner._logger);
+			} catch (Exception ex) {
+				_owner._logger.LogWarning(ex, "Failed to release writer advisory lock for schema {schema}.", Schema);
 			}
 		}
 
@@ -228,26 +276,28 @@ partial class Streams {
 			_undo = null;
 		}
 
-		public void Dispose() {
+		// The write in progress finishes; those queued behind it are refused.
+		public void Stop() {
+			_stopping.Cancel();
 			_writes.Writer.TryComplete();
+		}
 
-			lock (_connectionGate) {
-				_disposed = true;
-				// Without a lock the connection is only ever open for the write in progress, which releases it.
-				if (_lockKey is not { } key || _connection is null) {
-					return;
+		public void WaitForStop(TimeSpan timeout) {
+			if (_loop.Wait(timeout)) {
+				return;
+			}
+
+			_owner._logger.LogWarning("The write in progress on schema {schema} did not finish in time.", Schema);
+
+			// Ends the session rather than releasing the lock: the server frees it only once the session's transaction is
+			// over, so no successor can start while this write might still commit. An unlocked connection is left for the
+			// loop to close, because SQLite's cannot be closed safely while another thread is using it.
+			if (_lockKey is not null) {
+				try {
+					_connection?.Dispose();
+				} catch (Exception ex) {
+					_owner._logger.LogWarning(ex, "Failed to break off the write on schema {schema}.", Schema);
 				}
-
-				if (_connection.State == ConnectionState.Open) {
-					try {
-						_owner._engine.ReleaseWriterLock(_connection, key, _owner._logger);
-					} catch (Exception ex) {
-						_owner._logger.LogWarning(ex,
-							"Failed to release writer advisory lock for schema {schema}.", Schema);
-					}
-				}
-
-				_connection.Dispose();
 			}
 		}
 

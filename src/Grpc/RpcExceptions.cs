@@ -133,7 +133,8 @@ public static class RpcExceptions {
 			$"The writer for partition '{partition}' is unavailable. Reason: {reason}"));
 
 	// The connection failed during the write, so it may or may not have been committed. Retrying an append with the same
-	// event ids is safe either way: events that are already stored are recognised and not written twice.
+	// event ids never writes them twice, but if the first attempt was stored, a retry that pins a revision or NoStream is
+	// answered with WrongExpectedVersion.
 	public static RpcException WriterConnectionLost(string partition, string reason) =>
 		new(new Status(StatusCode.Unavailable,
 			$"The writer for partition '{partition}' lost its connection, so the write may not have been stored. Reason: {reason}"));
