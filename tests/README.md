@@ -23,7 +23,7 @@ API tests on both backends hit **one shared gRPC host + one database** per test 
 | **Main** (default) | `Category!=LongRunning&Category!=PrivateServer&Category!=DedicatedDatabase` | Shared | `*-main` (merge gate) |
 | **PrivateServer** | `Category=PrivateServer` | Private host + isolated store | `*-private` |
 | **DedicatedDatabase** | `Category=DedicatedDatabase` | Private host + isolated store | `*-dedicated` |
-| **LongRunning** | `Category=LongRunning` | Shared | `*-long` (informational) |
+| **LongRunning** | `Category=LongRunning` | Shared | `*-long` |
 
 `Application/*` always uses an isolated store (backup/WAL/lock mechanics).
 
@@ -91,13 +91,11 @@ dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=DedicatedD
 
 ### Scenario: long-running tests (~30s)
 
-**When:** large aggregate reads / writes (ReactiveDomain only on gRPC long tier).
+**When:** large aggregate reads / writes (the ReactiveDomain projects only; the gRPC projects have none, and a filter that matches no test fails the run).
 
 Runs on the **shared host** (ReactiveDomain) or isolated store as appropriate.
 
 ```bash
-dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning"
-dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning"
 dotnet test tests/API/ReactiveDomain.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning"
 dotnet test tests/API/ReactiveDomain.Postgres /p:VSTestTestCaseFilter="Category=LongRunning"
 ```
@@ -115,16 +113,18 @@ dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter=
 
 ### Scenario: CI (GitHub Actions)
 
+The release workflow runs the same jobs before publishing, except the informational KurrentDB ones.
+
 | Job | What it runs | Gate |
 | --- | --- | --- |
-| `sqlite-main` | Sqlite main tier (gRPC + RD + Application) | **Required** |
+| `sqlite-main` | Sqlite main tier (gRPC + RD + Application) and LocalDataStore | **Required** |
 | `sqlite-private` | `Category=PrivateServer` | **Required** |
 | `sqlite-dedicated` | `Category=DedicatedDatabase` | **Required** |
-| `sqlite-long` | LongRunning tier | Informational |
+| `sqlite-long` | ReactiveDomain `Category=LongRunning` | Informational; must pass for a release |
 | `postgres-main` | Postgres main tier (gRPC + RD + Application) | **Required** |
 | `postgres-private` | `Category=PrivateServer` | **Required** |
 | `postgres-dedicated` | `Category=DedicatedDatabase` | **Required** |
-| `postgres-long` | LongRunning tier | Informational |
+| `postgres-long` | ReactiveDomain `Category=LongRunning` | Informational; must pass for a release |
 | `postgres-no-max-position-grep` | No `MAX(position)` in append path | **Required** |
 | `kurrentdb-grpc-main` | KurrentDB gRPC compatibility tier (external target) | Informational |
 | `kurrentdb-reactivedomain-main` | KurrentDB ReactiveDomain compatibility tier (external target) | Informational |

@@ -85,4 +85,4 @@ See `tests/shared-main-path-blockers.md` for the full blocker analysis and remai
 | Job | Gate |
 | --- | --- |
 | `sqlite-main`, `sqlite-private`, `sqlite-dedicated`, `postgres-main`, `postgres-private`, `postgres-dedicated`, `postgres-no-max-position-grep` | Required |
-| `sqlite-long`, `postgres-long` | Informational (RD LongRunning only) |
+| `sqlite-long`, `postgres-long` | Informational, but must pass for a release (RD LongRunning only) |
