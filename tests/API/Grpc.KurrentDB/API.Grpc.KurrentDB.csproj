@@ -22,6 +22,8 @@
 		<ProjectReference Include="..\..\..\src\StreamStore.csproj" />
 		<Compile Include="..\Grpc\**\*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
 		<Compile Remove="..\Grpc\InProcessStreamsHarness.cs" />
+		<Compile Remove="..\Grpc\WriteConnectionProbe.cs" />
+		<Compile Remove="..\Grpc\writer_always_answers.cs" />
 		<Compile Remove="..\Grpc\append_constraint_classification.cs" />
 		<Compile Remove="..\Grpc\append_header_cache_rollback.cs" />
 		<Compile Remove="..\Grpc\append_type_length_bounds.cs" />

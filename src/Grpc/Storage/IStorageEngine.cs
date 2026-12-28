@@ -19,7 +19,10 @@ public interface IStorageEngine : IDisposable {
 	DbConnection OpenReadConnection();
 
 	// ── Partition provisioning ────────────────────────────────────────────────────────────────────────────────────
+	/// <summary>Points an open connection at a partition. Runs on every read, so it must stay cheap.</summary>
 	void PreparePartitionConnection(DbConnection connection, string schema);
+	/// <summary>Prepares a newly opened write connection: selects its partition and applies any write-only settings.</summary>
+	void PrepareWriteConnection(DbConnection connection, string schema) => PreparePartitionConnection(connection, schema);
 	void ProvisionPartition(DbConnection connection, string schema, ILogger logger);
 
 	// ── Writer lock ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -50,5 +53,7 @@ public interface IStorageEngine : IDisposable {
 	void Backup(DbConnection writeConnection, FileInfo backupFile, ILogger logger);
 
 	// ── Write lifecycle ───────────────────────────────────────────────────────────────────────────────────────────
+	/// <summary>Called after each append, delete or tombstone commits, on the connection that wrote it.</summary>
+	/// <remarks>The write is already durable, so an exception is logged and does not fail the request.</remarks>
 	void OnWriteSucceeded(DbConnection connection);
 }

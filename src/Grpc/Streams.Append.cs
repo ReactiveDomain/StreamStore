@@ -108,7 +108,7 @@ partial class Streams {
 		var writer = EnsurePartition(partition);
 		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
 
-		var tcs = new TaskCompletionSource<AppendResp>();
+		var tcs = new TaskCompletionSource<AppendResp>(TaskCreationOptions.RunContinuationsAsynchronously);
 		await writer.Enqueue(new WriteMessage.Append(streamName, expectedVersion, events, tcs));
 		return await tcs.Task;
 	}

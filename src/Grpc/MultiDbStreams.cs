@@ -78,8 +78,21 @@ public sealed class MultiDbStreams : ReactiveDomain.StreamStore.Streams.Streams.
 		ServerCallContext context) =>
 		Resolve(context).Read(request, responseStream, context);
 
-	public override Task<AppendResp> Append(IAsyncStreamReader<AppendReq> requestStream, ServerCallContext context) =>
-		Resolve(context).Append(requestStream, context);
+	public override async Task<AppendResp> Append(IAsyncStreamReader<AppendReq> requestStream,
+		ServerCallContext context) {
+		Streams database;
+		try {
+			database = Resolve(context);
+		} catch (RpcException) {
+			// Rejecting the call while the client is still sending races the status, and the client can see
+			// Cancelled instead: read the request to its end first, as Streams.Append does.
+			while (await requestStream.MoveNext()) { }
+
+			throw;
+		}
+
+		return await database.Append(requestStream, context);
+	}
 
 	public override Task<DeleteResp> Delete(DeleteReq request, ServerCallContext context) =>
 		Resolve(context).Delete(request, context);

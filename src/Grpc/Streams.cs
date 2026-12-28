@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
-using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Threading.Channels;
+using Grpc.Core;
 using KurrentDB.Client;
 using Microsoft.Extensions.Internal;
 using ReactiveDomain.StreamStore.Storage;
@@ -22,11 +23,12 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	private readonly int _maxAppendSize;
 	private readonly int _maxEventSize;
 	private readonly CancellationTokenSource _cts = new();
+	private int _disposed;
+	private static readonly TimeSpan WriterStopTimeout = TimeSpan.FromSeconds(5);
 	private readonly Func<DbConnection> _readConnectionFactory;
 
 	// Each partition (schema) has its own writer; reads/writes route to one by the `streamstore-partition` header.
 	// `public` (+ any STREAMSTORE_PG_SCHEMAS pre-seeds) is provisioned at startup, the rest lazily by EnsurePartition.
-	private readonly Func<string, DbConnection> _writeConnectionFactory;
 	private readonly ConcurrentDictionary<string, PartitionWriter> _writers = new();
 	private readonly object _provisionLock = new();
 
@@ -70,7 +72,6 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 			_fixedPartition = ValidatePartitionIdentifier(fixedPartition);
 		}
 
-		_writeConnectionFactory = schema => engine.CreateWriteConnection(schema);
 		_readConnectionFactory = () => engine.OpenReadConnection();
 
 		if (engine.SupportsPartitions) {
@@ -109,38 +110,10 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	private PartitionWriter CreateWriter(string schema) {
-		var lockKey = _engine.ComputeWriterLockKey(schema);
-		DbConnection? lifetimeLockConnection = null;
-		long initialPosition;
-		if (lockKey is { } key) {
-			lifetimeLockConnection = OpenWriteConnection(schema, acquireLock: key, provisionSchema: true);
-			using var command = lifetimeLockConnection.CreateCommand();
-			initialPosition = ReadGlobalMaxPosition(command);
-		} else {
-			using var connection = OpenWriteConnection(schema, acquireLock: null, provisionSchema: true);
-			using var command = connection.CreateCommand();
-			initialPosition = ReadGlobalMaxPosition(command);
-		}
-
-		var writer = new PartitionWriter(this, schema, initialPosition,
-			_headerCacheCapacity, _cts.Token, lifetimeLockConnection);
+		var writer = new PartitionWriter(this, schema, _headerCacheCapacity, _cts.Token);
+		writer.Provision();
 		writer.Start();
 		return writer;
-	}
-
-	private DbConnection OpenWriteConnection(string schema, long? acquireLock, bool provisionSchema = false) {
-		var connection = _writeConnectionFactory(schema);
-		connection.Open();
-		_engine.PreparePartitionConnection(connection, schema);
-		if (provisionSchema) {
-			_engine.ProvisionPartition(connection, schema, _logger);
-		}
-
-		if (acquireLock is { } key) {
-			_engine.AcquireWriterLock(connection, key, schema, _logger);
-		}
-
-		return new WriteConnectionLease(connection, _engine, _logger, acquireLock);
 	}
 
 	private void ProcessWriteMessage(PartitionWriter writer, WriteMessage message) {
@@ -151,6 +124,11 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(AppendToStreamInternal(writer, streamName, expectedVersion, events));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
+						if (ConnectionLost(writer, ex) is { } lost) {
+							responseTcs.TrySetException(lost);
+							break;
+						}
+
 						// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
 						// same id twice in one batch), both surface as WrongExpectedVersion — on both engines these
 						// are now discriminated to the specific constraint that fired.
@@ -175,7 +153,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(DeleteStreamInternal(writer, streamName, expectedVersion));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not delete stream {streamName}", streamName);
-						responseTcs.TrySetException(ex);
+						responseTcs.TrySetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
@@ -184,13 +162,13 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(TombstoneStreamInternal(writer, streamName, expectedVersion));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not tombstone stream {streamName}", streamName);
-						responseTcs.TrySetException(ex);
+						responseTcs.TrySetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
 				case WriteMessage.TakeBackup(var backupFile, var responseTcs):
 					try {
-						TakeBackupInternal(backupFile);
+						_engine.Backup(writer.Connection, backupFile, _logger);
 						responseTcs.SetResult();
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not take backup to file {backupFile}", backupFile.FullName);
@@ -207,7 +185,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.SetResult(ScavengeInternal(writer));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not scavenge partition {schema}", writer.Schema);
-						responseTcs.SetException(ex);
+						responseTcs.SetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
@@ -220,6 +198,13 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		}
 	}
 
+	// A failure that took the connection down says nothing about the write itself, so it is reported as retryable
+	// rather than as a rejection. A connection that is still open means the store did answer.
+	private static RpcException? ConnectionLost(PartitionWriter writer, Exception ex) =>
+		ex is not RpcException && writer.LostConnection
+			? RpcExceptions.WriterConnectionLost(writer.Schema, ex.Message)
+			: null;
+
 	private void SignalActivity() => _activity.Writer.TryWrite(default);
 
 	private async Task ActivityLoop() {
@@ -229,11 +214,10 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	public bool HealthCheck() {
-		using var connection = _readConnectionFactory();
-		using var command = connection.CreateCommand();
-		command.CommandText = "SELECT 1";
-
 		try {
+			using var connection = _readConnectionFactory();
+			using var command = connection.CreateCommand();
+			command.CommandText = "SELECT 1";
 			command.ExecuteScalarLogged(_logger);
 		} catch (Exception) {
 			return false;
@@ -242,65 +226,68 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 		return true;
 	}
 
+	// ResponseTcs must run continuations asynchronously: a caller resumed on the write loop could dispose the store,
+	// and Dispose waits for that loop.
 	private abstract record WriteMessage {
+		public long EnqueuedAt { get; set; }
+
+		// No effect once the request has been answered.
+		public abstract void Fail(Exception exception);
+
 		public record Append(
 			StreamName StreamName,
 			long ExpectedVersion,
 			List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> Events,
-			TaskCompletionSource<AppendResp> ResponseTcs) : WriteMessage;
+			TaskCompletionSource<AppendResp> ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 
 		public record Delete(
 			StreamName StreamName,
 			long ExpectedVersion,
-			TaskCompletionSource<DeleteResp> ResponseTcs) : WriteMessage;
+			TaskCompletionSource<DeleteResp> ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 
 		public record Tombstone(
 			StreamName StreamName,
 			long ExpectedVersion,
-			TaskCompletionSource<TombstoneResp> ResponseTcs) : WriteMessage;
+			TaskCompletionSource<TombstoneResp> ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 
-		public record TakeBackup(FileInfo BackupFile, TaskCompletionSource ResponseTcs) : WriteMessage;
+		public record TakeBackup(FileInfo BackupFile, TaskCompletionSource ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 
-		public record StopAcceptingWrites(TaskCompletionSource ResponseTcs) : WriteMessage;
+		public record StopAcceptingWrites(TaskCompletionSource ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 
-		public record Scavenge(TaskCompletionSource<ScavengeReport> ResponseTcs) : WriteMessage;
+		public record Scavenge(TaskCompletionSource<ScavengeReport> ResponseTcs) : WriteMessage {
+			public override void Fail(Exception exception) => ResponseTcs.TrySetException(exception);
+		}
 	}
 
 	public void Dispose() {
-		foreach (var writer in _writers.Values) {
-			writer.Dispose();
+		if (Interlocked.Exchange(ref _disposed, 1) == 1) {
+			return;
+		}
+
+		// Stopped together and then awaited against one deadline, so shutdown time does not grow with the partitions.
+		var writers = _writers.Values.ToArray();
+		foreach (var writer in writers) {
+			writer.Stop();
+		}
+
+		var stopping = Stopwatch.StartNew();
+		foreach (var writer in writers) {
+			var remaining = WriterStopTimeout - stopping.Elapsed;
+			writer.WaitForStop(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
 		}
 
 		_engine.Dispose();
 		_cts.Cancel();
 		_cts.Dispose();
-	}
-
-	private sealed class WriteConnectionLease(DbConnection inner, IStorageEngine engine, ILogger logger, long? lockKey) : DbConnection {
-		internal DbConnection InnerConnection => inner;
-
-		protected override void Dispose(bool disposing) {
-			if (lockKey is { } key && inner.State == ConnectionState.Open) {
-				try {
-					engine.ReleaseWriterLock(inner, key, logger);
-				} catch (Exception ex) {
-					logger.LogWarning(ex, "Failed to release writer advisory lock.");
-				}
-			}
-
-			inner.Dispose();
-			base.Dispose(disposing);
-		}
-
-		protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => inner.BeginTransaction(isolationLevel);
-		public override void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
-		public override void Close() => inner.Close();
-		public override void Open() => inner.Open();
-		public override string ConnectionString { get => inner.ConnectionString; set => inner.ConnectionString = value; }
-		public override string Database => inner.Database;
-		public override ConnectionState State => inner.State;
-		public override string DataSource => inner.DataSource;
-		public override string ServerVersion => inner.ServerVersion;
-		protected override DbCommand CreateDbCommand() => inner.CreateCommand();
 	}
 }

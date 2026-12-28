@@ -7,6 +7,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using ReactiveDomain.StreamStore.Storage;
 using ReactiveDomain.StreamStore.Streams;
 using ReactiveDomain.StreamStore.Testing;
 
@@ -31,20 +32,34 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 
 	public Grpc.Streams Streams { get; }
 
-	public InProcessStreamsHarness(int headerCacheCapacity = Grpc.StorageOptions.DefaultHeaderCacheCapacity) {
+	public string ConnectionString => _connectionString ?? throw new InvalidOperationException("Postgres only.");
+
+	public InProcessStreamsHarness(int headerCacheCapacity = Grpc.StorageOptions.DefaultHeaderCacheCapacity,
+		Func<IStorageEngine, IStorageEngine>? decorateEngine = null) {
+		decorateEngine ??= engine => engine;
 		if (_backend == Grpc.StorageBackend.Postgres) {
 			_adminConnectionString = PostgresAdminConnection.Require();
 			(_connectionString, _databaseName) =
 				PostgresTestDatabase.CreateUniqueAsync(_adminConnectionString).GetAwaiter().GetResult();
 			var options = Grpc.StorageOptions.ForPostgres(_connectionString, headerCacheCapacity: headerCacheCapacity);
-			Streams = new Grpc.Streams(options.CreateEngine(), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
+			Streams = new Grpc.Streams(decorateEngine(options.CreateEngine()), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
 				schemaPrefixes: options.SchemaPrefixes, headerCacheCapacity: options.HeaderCacheCapacity);
 		} else {
 			_file = new FileInfo(Path.GetTempFileName());
 			var options = Grpc.StorageOptions.ForSqlite(_file, headerCacheCapacity: headerCacheCapacity);
-			Streams = new Grpc.Streams(options.CreateEngine(), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
+			Streams = new Grpc.Streams(decorateEngine(options.CreateEngine()), new SystemClock(), NullLogger<Grpc.Streams>.Instance,
 				headerCacheCapacity: options.HeaderCacheCapacity);
 		}
+	}
+
+	public static InProcessStreamsHarness WithProbe(out WriteConnectionProbe probe) {
+		WriteConnectionProbe created = null!;
+		var harness = new InProcessStreamsHarness(decorateEngine: inner => {
+			(var engine, created) = WriteConnectionProbe.Around(inner);
+			return engine;
+		});
+		probe = created;
+		return harness;
 	}
 
 	// Appends the given event labels to a stream. A label is both the event's deterministic id
@@ -52,7 +67,11 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 	// label re-sends the same event id — exactly what the idempotency dedupe keys on. expectedVersion
 	// follows the gRPC convention: -1 NoStream, -2 Any, -3 StreamExists, >= 0 explicit revision.
 	// Returns the AppendResp (Success / WrongExpectedVersion); RpcExceptions are allowed to propagate.
-	public async Task<AppendResp> AppendAsync(string stream, long expectedVersion, params int[] labels) {
+	public Task<AppendResp> AppendAsync(string stream, long expectedVersion, params int[] labels) =>
+		AppendAsync(Streams, stream, expectedVersion, labels);
+
+	public async Task<AppendResp> AppendAsync(Grpc.Streams target, string stream, long expectedVersion,
+		params int[] labels) {
 		var requests = new List<AppendReq> { new() { Options = BuildOptions(stream, expectedVersion) } };
 
 		foreach (var label in labels) {
@@ -74,7 +93,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			});
 		}
 
-		return await Streams.Append(new ListAsyncStreamReader<AppendReq>(requests),
+		return await target.Append(new ListAsyncStreamReader<AppendReq>(requests),
 			new FakeServerCallContext(CancellationToken.None));
 	}
 
@@ -400,7 +419,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 	// A throwaway connection to the live store for raw assertions. For SQLite, pooling is off so disposing
 	// releases the file handle and WAL lets it observe committed writes; for Postgres it is a plain
 	// connection to the harness's unique database.
-	private DbConnection OpenData() {
+	internal DbConnection OpenData() {
 		DbConnection connection = _backend == Grpc.StorageBackend.Postgres
 			? new NpgsqlConnection(_connectionString)
 			: new SqliteConnection(new SqliteConnectionStringBuilder {

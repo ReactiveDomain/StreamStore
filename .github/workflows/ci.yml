@@ -16,6 +16,10 @@ on:
 
   workflow_dispatch:
 
+  # The release workflow runs these same jobs before it publishes.
+
+  workflow_call:
+
 
 
 jobs:
@@ -45,6 +49,8 @@ jobs:
           dotnet test tests/API/ReactiveDomain.Sqlite --verbosity normal
 
           dotnet test tests/Application/Sqlite --verbosity normal
+
+          dotnet test tests/API/ReactiveDomain.LocalDataStore --verbosity normal
 
 
 
@@ -110,13 +116,13 @@ jobs:
 
           dotnet-version: "10.0.x"
 
-      - name: Sqlite long-running tier (shared host)
+      - name: Sqlite long-running tier (ReactiveDomain)
 
         run: |
 
-          dotnet test tests/API/Grpc.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+          dotnet test tests/API/ReactiveDomain.Sqlite /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
-          dotnet test tests/API/Grpc.SqliteMulti /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+          dotnet test tests/API/ReactiveDomain.LocalDataStore /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
 
 
@@ -312,9 +318,9 @@ jobs:
 
           dotnet-version: "10.0.x"
 
-      - name: Postgres long-running tier (shared host; known gaps tracked)
+      - name: Postgres long-running tier (ReactiveDomain)
 
-        run: dotnet test tests/API/Grpc.Postgres /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
+        run: dotnet test tests/API/ReactiveDomain.Postgres /p:VSTestTestCaseFilter="Category=LongRunning" --verbosity normal
 
 
 
@@ -347,6 +353,9 @@ jobs:
 
 
   kurrentdb-grpc-main:
+
+    # Informational, so a release does not wait on an external container.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
     runs-on: ubuntu-latest
 
@@ -407,6 +416,9 @@ jobs:
 
 
   kurrentdb-reactivedomain-main:
+
+    # Informational, so a release does not wait on an external container.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
     runs-on: ubuntu-latest
 

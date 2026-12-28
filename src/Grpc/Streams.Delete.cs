@@ -20,7 +20,7 @@ partial class Streams {
 		var writer = EnsurePartition(partition);
 		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
 
-		var tcs = new TaskCompletionSource<DeleteResp>();
+		var tcs = new TaskCompletionSource<DeleteResp>(TaskCreationOptions.RunContinuationsAsynchronously);
 		await writer.Enqueue(new WriteMessage.Delete(streamName, expectedVersion, tcs));
 		return await tcs.Task;
 	}
@@ -39,7 +39,7 @@ partial class Streams {
 		var writer = EnsurePartition(partition);
 		var streamName = NormalizeRequestStream(options.StreamIdentifier, partition);
 
-		var tcs = new TaskCompletionSource<TombstoneResp>();
+		var tcs = new TaskCompletionSource<TombstoneResp>(TaskCreationOptions.RunContinuationsAsynchronously);
 		await writer.Enqueue(new WriteMessage.Tombstone(streamName, expectedVersion, tcs));
 		return await tcs.Task;
 	}

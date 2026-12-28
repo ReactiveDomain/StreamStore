@@ -126,6 +126,19 @@ public static class RpcExceptions {
 				{Constants.Exceptions.StreamName, streamName}
 			});
 
+	// The writer has no usable connection — the store is unreachable, or another instance holds the writer lock.
+	// Nothing was written, so unlike WriteRejected the same request can be retried as it is.
+	public static RpcException WriterUnavailable(string partition, string reason) =>
+		new(new Status(StatusCode.Unavailable,
+			$"The writer for partition '{partition}' is unavailable. Reason: {reason}"));
+
+	// The connection failed during the write, so it may or may not have been committed. Retrying an append with the same
+	// event ids never writes them twice, but if the first attempt was stored, a retry that pins a revision or NoStream is
+	// answered with WrongExpectedVersion.
+	public static RpcException WriterConnectionLost(string partition, string reason) =>
+		new(new Status(StatusCode.Unavailable,
+			$"The writer for partition '{partition}' lost its connection, so the write may not have been stored. Reason: {reason}"));
+
 	public static RpcException MaxAppendEventSizeExceeded(string eventId, int proposedEventSize, int maxAppendEventSize) =>
 		new(
 			new Status(StatusCode.InvalidArgument, $"Event with Id: {eventId}, Size: {proposedEventSize}, exceeds Maximum Append Event Size of {maxAppendEventSize}."),
