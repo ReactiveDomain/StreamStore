@@ -158,8 +158,9 @@ partial class Streams {
 					LeastSignificantBits = msbLsb[0],
 				}
 			},
-			Data = ByteString.CopyFrom(re.data),
-			CustomMetadata = ByteString.CopyFrom(re.metadata),
+			// Safe only because these arrays are read from the database for this event alone and never changed.
+			Data = UnsafeByteOperations.UnsafeWrap(re.data),
+			CustomMetadata = UnsafeByteOperations.UnsafeWrap(re.metadata),
 			StreamRevision = re.eventNumber,
 			CommitPosition = re.position,
 			PreparePosition = re.position,
