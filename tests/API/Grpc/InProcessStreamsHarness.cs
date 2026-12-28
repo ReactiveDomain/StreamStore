@@ -400,7 +400,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 	// A throwaway connection to the live store for raw assertions. For SQLite, pooling is off so disposing
 	// releases the file handle and WAL lets it observe committed writes; for Postgres it is a plain
 	// connection to the harness's unique database.
-	private DbConnection OpenData() {
+	internal DbConnection OpenData() {
 		DbConnection connection = _backend == Grpc.StorageBackend.Postgres
 			? new NpgsqlConnection(_connectionString)
 			: new SqliteConnection(new SqliteConnectionStringBuilder {
