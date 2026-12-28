@@ -7,15 +7,18 @@ using System.Threading.Channels;
 namespace ReactiveDomain.StreamStore.Grpc;
 
 partial class Streams {
-	// One independent writer per schema (partition). Owns a write connection pinned to its schema for life, a serial
-	// write loop, its own stream-header cache and position counter, and the subscriptions to wake. Writers for
-	// different schemas run concurrently; within a schema the single loop preserves ordering (position primary key /
-	// expected-version). On Postgres each writer holds a schema-keyed advisory lock; SQLite has a single writer.
+	// One independent writer per schema (partition). Owns the schema's write connection, a serial write loop, its own
+	// stream-header cache and position counter, and the subscriptions to wake. Writers for different schemas run
+	// concurrently; within a schema the single loop preserves ordering (position primary key / expected-version). On
+	// Postgres each writer holds a schema-keyed advisory lock; SQLite has a single writer.
 	private sealed class PartitionWriter : IDisposable {
 		private readonly Streams _owner;
-		private readonly DbConnection? _lifetimeLockConnection;
+		private readonly long? _lockKey;
 		private readonly CancellationToken _ct;
+		// Guards opening and closing the connection against a concurrent Dispose.
+		private readonly object _connectionGate = new();
 		private DbConnection? _connection;
+		private bool _disposed;
 		private int _acceptWrites = 1;
 
 		private readonly Channel<WriteMessage> _writes = Channel.CreateBounded<WriteMessage>(
@@ -32,20 +35,23 @@ partial class Streams {
 		private readonly LruHeaderCache _headerCache;
 		public ConcurrentDictionary<Guid, SemaphoreSlim> Subscriptions { get; } = new();
 
-		public PartitionWriter(Streams owner, string schema, long initialPosition, int headerCacheCapacity,
-			CancellationToken ct, DbConnection? lifetimeLockConnection) {
+		public PartitionWriter(Streams owner, string schema, int headerCacheCapacity, CancellationToken ct) {
 			_owner = owner;
 			Schema = schema;
-			NextPosition = initialPosition;
+			_lockKey = owner._engine.ComputeWriterLockKey(schema);
 			_headerCache = new LruHeaderCache(headerCacheCapacity);
 			_ct = ct;
-			_lifetimeLockConnection = lifetimeLockConnection;
+		}
+
+		public void Provision() {
+			OpenConnection(provisionSchema: true);
+			ReleaseUnlockedConnection();
 		}
 
 		public void Start() => _ = RunLoop();
 
 		public ValueTask Enqueue(WriteMessage message) {
-			if (message is WriteMessage.Append or WriteMessage.Delete or WriteMessage.Tombstone
+			if (message is WriteMessage.Append or WriteMessage.Delete or WriteMessage.Tombstone or WriteMessage.Scavenge
 			    && Volatile.Read(ref _acceptWrites) == 0) {
 				throw new InvalidOperationException("This writer is no longer accepting writes.");
 			}
@@ -55,15 +61,81 @@ partial class Streams {
 
 		private async Task RunLoop() {
 			await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
-				using var connection = _owner.OpenWriteConnection(Schema, acquireLock: null);
-				_connection = connection;
+				// Nothing observes this task: an exception that escaped would end the loop and leave every later
+				// write waiting forever, so each failure is reported to the request that hit it.
+				try {
+					OpenConnection();
+				} catch (Exception ex) {
+					_owner._logger.LogError(ex, "Could not open the write connection for schema {schema}", Schema);
+					message.Fail(RpcExceptions.WriterUnavailable(Schema, ex.Message));
+					continue;
+				}
+
 				try {
 					_owner.ProcessWriteMessage(this, message);
 					_owner.SignalActivity();
 					WakeSubscriptions();
+				} catch (Exception ex) {
+					message.Fail(ex);
 				} finally {
-					_connection = null;
+					ReleaseUnlockedConnection();
 				}
+			}
+		}
+
+		// With a writer lock, the connection that holds it is the one that writes and is kept for the writer's life:
+		// the lock belongs to the session, so writing on any other connection would carry on after the lock was lost.
+		private void OpenConnection(bool provisionSchema = false) {
+			lock (_connectionGate) {
+				ObjectDisposedException.ThrowIf(_disposed, this);
+				if (_connection is { State: ConnectionState.Open }) {
+					return;
+				}
+
+				_connection?.Dispose();
+				_connection = null;
+
+				var connection = _owner._engine.CreateWriteConnection(Schema);
+				try {
+					connection.Open();
+					_owner._engine.PreparePartitionConnection(connection, Schema);
+					if (provisionSchema) {
+						_owner._engine.ProvisionPartition(connection, Schema, _owner._logger);
+					}
+
+					if (_lockKey is { } key) {
+						_owner._engine.AcquireWriterLock(connection, key, Schema, _owner._logger);
+					}
+
+					// While the lock was not held another instance may have written, and a commit whose
+					// acknowledgement was lost may have landed: nothing remembered about the store can be trusted.
+					if (provisionSchema || _lockKey is not null) {
+						using var command = connection.CreateCommand();
+						NextPosition = _owner.ReadGlobalMaxPosition(command);
+						_headerCache.Clear();
+					}
+				} catch {
+					connection.Dispose();
+					throw;
+				}
+
+				_connection = connection;
+			}
+		}
+
+		private void ReleaseUnlockedConnection() {
+			if (_lockKey is not null) {
+				return;
+			}
+
+			lock (_connectionGate) {
+				try {
+					_connection?.Dispose();
+				} catch (Exception ex) {
+					_owner._logger.LogWarning(ex, "Failed to release the write connection for schema {schema}.", Schema);
+				}
+
+				_connection = null;
 			}
 		}
 
@@ -85,7 +157,7 @@ partial class Streams {
 			_owner._engine.BeginWriteTransaction(Connection);
 
 		public void NotifyWriteSucceeded() =>
-			_owner._engine.OnWriteSucceeded(Connection is WriteConnectionLease lease ? lease.InnerConnection : Connection);
+			_owner._engine.OnWriteSucceeded(Connection);
 
 		public void StopAcceptingWrites() => Interlocked.Exchange(ref _acceptWrites, 0);
 
@@ -142,7 +214,25 @@ partial class Streams {
 
 		public void Dispose() {
 			_writes.Writer.TryComplete();
-			_lifetimeLockConnection?.Dispose();
+
+			lock (_connectionGate) {
+				_disposed = true;
+				// Without a lock the connection is only ever open for the write in progress, which releases it.
+				if (_lockKey is not { } key || _connection is null) {
+					return;
+				}
+
+				if (_connection.State == ConnectionState.Open) {
+					try {
+						_owner._engine.ReleaseWriterLock(_connection, key, _owner._logger);
+					} catch (Exception ex) {
+						_owner._logger.LogWarning(ex,
+							"Failed to release writer advisory lock for schema {schema}.", Schema);
+					}
+				}
+
+				_connection.Dispose();
+			}
 		}
 
 		// Bounded LRU of stream headers, capping what was previously unbounded growth (one entry per distinct
@@ -192,6 +282,11 @@ partial class Streams {
 						_map.Remove(lru.Value.Key);
 					}
 				}
+			}
+
+			public void Clear() {
+				_map.Clear();
+				_order.Clear();
 			}
 
 			public void Remove(string key) {

@@ -1,8 +1,6 @@
 namespace ReactiveDomain.StreamStore;
 
-// Gap 1: the closed-connection branch of TakeBackupInternal. StopAcceptingWrites closes the single
-// writer connection; a backup taken afterwards must reopen a throwaway connection to the same file and
-// still copy every committed event. Nothing else in the suite exercises this branch.
+// Refusing writes must not refuse a backup: it still runs and copies every committed event.
 public class stop_accepting_writes_then_backup : BackupHarness {
 	[Fact]
 	public async Task backup_taken_after_writes_stop_still_contains_the_committed_events() {
@@ -14,7 +12,7 @@ public class stop_accepting_writes_then_backup : BackupHarness {
 		await Streams.TakeBackupAsync(backup, CancellationToken.None);
 
 		backup.Refresh();
-		Assert.True(backup.Exists, "backup should be produced even though the writer connection was closed");
+		Assert.True(backup.Exists, "backup should be produced after writes stopped");
 		AssertSameEvents(written, ReadUserEvents(backup));
 	}
 }
