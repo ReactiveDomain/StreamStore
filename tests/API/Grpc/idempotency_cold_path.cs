@@ -6,8 +6,8 @@ namespace ReactiveDomain.StreamStore;
 // Targeted, deterministic (no-timing) coverage of the append idempotency COLD path —
 // RetryAppendStrippingIdempotentEvents (src/Grpc/Streams.Append.cs). Each re-append targets the
 // same stream with at least one already-persisted event id, so the UNIQUE (stream_id_internal,
-// event_id) constraint actually fires and the retry/strip logic runs (the client-level
-// appending_to_implicitly_created_stream tests mostly stop at the expected-version check first).
+// event_id) constraint actually fires and the retry/strip logic runs. The retry_at_... tests cover the other
+// route: a pinned version that no longer matches because the first attempt was stored.
 //
 // Events are identified by small integer "labels"; the harness encodes each label as the event id,
 // so re-sending a label re-sends its id. A,B,C,D,E,X below are just labels.
@@ -124,6 +124,69 @@ public sealed class idempotency_cold_path : IDisposable {
 		// stripped B,C had been re-linked we would see 8.
 		Assert.Equal(6, _harness.CountByType(Constants.EventTypes.LinkTo));
 		Assert.DoesNotContain('-', stream); // guards the no-$ce- assumption above
+	}
+
+	[Theory]
+	[InlineData(NoStream)]
+	[InlineData(0)]
+	public async Task retry_at_the_original_version_succeeds_without_writing(long expectedVersion) {
+		var stream = "idem-retry-pinned";
+		if (expectedVersion == 0) {
+			await _harness.AppendAsync(stream, NoStream, X);
+		}
+
+		await _harness.AppendAsync(stream, expectedVersion, A, B);
+		var before = _harness.CountMessages();
+
+		var retry = await _harness.AppendAsync(stream, expectedVersion, A, B);
+
+		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal((ulong)(expectedVersion + 2), retry.Success.CurrentRevision);
+		Assert.Equal(before, _harness.CountMessages());
+	}
+
+	[Fact]
+	public async Task retry_after_a_later_write_reports_its_own_revision() {
+		var stream = "idem-retry-overtaken";
+		await _harness.AppendAsync(stream, NoStream, A, B);
+		await _harness.AppendAsync(stream, 1, C);
+
+		var retry = await _harness.AppendAsync(stream, NoStream, A, B);
+
+		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal(1ul, retry.Success.CurrentRevision);
+		// So a caller that builds on it is still told about C.
+		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion,
+			(await _harness.AppendAsync(stream, 1, D)).ResultCase);
+	}
+
+	[Theory]
+	[InlineData(D)] // never stored
+	[InlineData(B)] // stored, at another revision
+	[InlineData(B, A)] // stored, in another order
+	[InlineData(A, D)] // only partly stored
+	[InlineData(A, B, C, D)] // runs past the head
+	public async Task retry_at_a_past_version_with_anything_else_is_a_conflict(params int[] labels) {
+		var stream = "idem-retry-conflict";
+		await _harness.AppendAsync(stream, NoStream, A, B, C);
+
+		var response = await _harness.AppendAsync(stream, NoStream, labels);
+
+		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
+		Assert.Equal(2ul, response.WrongExpectedVersion.CurrentRevision);
+		Assert.Equal(new long[] { A, B, C }, (await _harness.ReadStreamAsync(stream)).Select(e => e.IdMsb));
+	}
+
+	[Fact]
+	public async Task retry_at_the_original_version_after_a_soft_delete_is_not_reported_as_stored() {
+		var stream = "idem-retry-deleted";
+		await _harness.AppendAsync(stream, NoStream, X);
+		await _harness.AppendAsync(stream, 0, A);
+		await _harness.DeleteAsync(stream, Any);
+
+		var response = await _harness.AppendAsync(stream, 0, A);
+
+		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
 	}
 
 	public void Dispose() => _harness.Dispose();

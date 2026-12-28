@@ -117,6 +117,18 @@ partial class Streams {
 
 				if (!VersionSatisfied(revision)) {
 					RollbackStreamHeaderCacheScope(writer);
+					if (state == Constants.Streams.StateActive
+					    && IsAlreadyStored(command, streamIdInternal, expectedVersion, revision, events)) {
+						var storedPosition = (ulong)CurrentGlobalPosition(writer, command);
+						return new AppendResp {
+							Success = new AppendResp.Types.Success {
+								// The batch's own last revision, not the head: events written since are news to this caller.
+								CurrentRevision = (ulong)(expectedVersion + events.Count),
+								Position = new() { CommitPosition = storedPosition, PreparePosition = storedPosition }
+							}
+						};
+					}
+
 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
 				}
 			}
@@ -200,6 +212,42 @@ partial class Streams {
 			RollbackStreamHeaderCacheScope(writer);
 			throw;
 		}
+	}
+
+	// Recognises the retry of an append whose acknowledgement was lost: exactly these events, in this order, directly
+	// after the revision the caller pinned. Anything less is a real conflict.
+	private bool IsAlreadyStored(DbCommand command, long streamIdInternal, long expectedVersion, long revision,
+		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
+		// Below NoStream (-1) are Any and StreamExists, which pin no revision.
+		if (expectedVersion < -1 || expectedVersion + events.Count > revision) {
+			return false;
+		}
+
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT event_id
+			FROM messages
+			WHERE stream_id_internal = @id AND stream_version > @after AND stream_version <= @last
+			ORDER BY stream_version;
+			""";
+		command.AddWithValue("@id", streamIdInternal);
+		command.AddWithValue("@after", expectedVersion);
+		command.AddWithValue("@last", expectedVersion + events.Count);
+
+		var stored = 0;
+		using (var reader = command.ExecuteReaderLogged(_logger)) {
+			while (reader.Read()) {
+				if (new Guid((byte[])reader.GetValue(0)) != events[stored].eventId.ToGuid()) {
+					return false;
+				}
+
+				stored++;
+			}
+		}
+
+		command.Parameters.Clear();
+		return stored == events.Count;
 	}
 
 	private AppendBatchPlan BuildAppendBatchPlan(
