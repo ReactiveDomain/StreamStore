@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Threading.Channels;
+using Grpc.Core;
 using KurrentDB.Client;
 using Microsoft.Extensions.Internal;
 using ReactiveDomain.StreamStore.Storage;
@@ -21,6 +22,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	private readonly int _maxAppendSize;
 	private readonly int _maxEventSize;
 	private readonly CancellationTokenSource _cts = new();
+	private int _disposed;
 	private readonly Func<DbConnection> _readConnectionFactory;
 
 	// Each partition (schema) has its own writer; reads/writes route to one by the `streamstore-partition` header.
@@ -120,6 +122,11 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(AppendToStreamInternal(writer, streamName, expectedVersion, events));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not append to stream {streamName}", streamName);
+						if (ConnectionLost(writer, ex) is { } lost) {
+							responseTcs.TrySetException(lost);
+							break;
+						}
+
 						// A version conflict, or an event-id conflict that survived the idempotency retry (e.g. the
 						// same id twice in one batch), both surface as WrongExpectedVersion — on both engines these
 						// are now discriminated to the specific constraint that fired.
@@ -144,7 +151,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(DeleteStreamInternal(writer, streamName, expectedVersion));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not delete stream {streamName}", streamName);
-						responseTcs.TrySetException(ex);
+						responseTcs.TrySetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
@@ -153,7 +160,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.TrySetResult(TombstoneStreamInternal(writer, streamName, expectedVersion));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not tombstone stream {streamName}", streamName);
-						responseTcs.TrySetException(ex);
+						responseTcs.TrySetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
@@ -176,7 +183,7 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 						responseTcs.SetResult(ScavengeInternal(writer));
 					} catch (Exception ex) {
 						_logger.LogError(ex, "Could not scavenge partition {schema}", writer.Schema);
-						responseTcs.SetException(ex);
+						responseTcs.SetException(ConnectionLost(writer, ex) ?? ex);
 					}
 
 					break;
@@ -188,6 +195,13 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 			throw;
 		}
 	}
+
+	// A failure that took the connection down says nothing about the write itself, so it is reported as retryable
+	// rather than as a rejection. A connection that is still open means the store did answer.
+	private static RpcException? ConnectionLost(PartitionWriter writer, Exception ex) =>
+		ex is not RpcException && writer.LostConnection
+			? RpcExceptions.WriterConnectionLost(writer.Schema, ex.Message)
+			: null;
 
 	private void SignalActivity() => _activity.Writer.TryWrite(default);
 
@@ -250,6 +264,10 @@ public partial class Streams : ReactiveDomain.StreamStore.Streams.Streams.Stream
 	}
 
 	public void Dispose() {
+		if (Interlocked.Exchange(ref _disposed, 1) == 1) {
+			return;
+		}
+
 		foreach (var writer in _writers.Values) {
 			writer.Dispose();
 		}

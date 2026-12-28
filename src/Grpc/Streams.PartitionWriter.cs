@@ -60,25 +60,32 @@ partial class Streams {
 		}
 
 		private async Task RunLoop() {
-			await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
-				// Nothing observes this task: an exception that escaped would end the loop and leave every later
-				// write waiting forever, so each failure is reported to the request that hit it.
-				try {
-					OpenConnection();
-				} catch (Exception ex) {
-					_owner._logger.LogError(ex, "Could not open the write connection for schema {schema}", Schema);
-					message.Fail(RpcExceptions.WriterUnavailable(Schema, ex.Message));
-					continue;
-				}
+			try {
+				await foreach (var message in _writes.Reader.ReadAllAsync(_ct)) {
+					// Nothing observes this task: an exception that escaped would end the loop and leave every later
+					// write waiting forever, so each failure is reported to the request that hit it.
+					try {
+						OpenConnection();
+					} catch (Exception ex) {
+						_owner._logger.LogError(ex, "Could not open the write connection for schema {schema}", Schema);
+						message.Fail(RpcExceptions.WriterUnavailable(Schema, ex.Message));
+						continue;
+					}
 
-				try {
-					_owner.ProcessWriteMessage(this, message);
-					_owner.SignalActivity();
-					WakeSubscriptions();
-				} catch (Exception ex) {
-					message.Fail(ex);
-				} finally {
-					ReleaseUnlockedConnection();
+					try {
+						_owner.ProcessWriteMessage(this, message);
+						_owner.SignalActivity();
+						WakeSubscriptions();
+					} catch (Exception ex) {
+						message.Fail(ex);
+					} finally {
+						ReleaseUnlockedConnection();
+					}
+				}
+			} finally {
+				// Shutdown can cancel the loop with a write still queued.
+				while (_writes.Reader.TryRead(out var abandoned)) {
+					abandoned.Fail(RpcExceptions.WriterUnavailable(Schema, "The store is shutting down."));
 				}
 			}
 		}
@@ -156,8 +163,17 @@ partial class Streams {
 		public DbTransaction BeginWriteTransaction() =>
 			_owner._engine.BeginWriteTransaction(Connection);
 
-		public void NotifyWriteSucceeded() =>
-			_owner._engine.OnWriteSucceeded(Connection);
+		// The write is committed by now, so whatever the engine does with the news, the client must be told it succeeded
+		// and the position must advance.
+		public void NotifyWriteSucceeded() {
+			try {
+				_owner._engine.OnWriteSucceeded(Connection);
+			} catch (Exception ex) {
+				_owner._logger.LogError(ex, "The storage engine failed after a committed write to schema {schema}.", Schema);
+			}
+		}
+
+		public bool LostConnection => _connection is not { State: ConnectionState.Open };
 
 		public void StopAcceptingWrites() => Interlocked.Exchange(ref _acceptWrites, 0);
 

@@ -52,6 +52,16 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 		}
 	}
 
+	public static InProcessStreamsHarness WithProbe(out WriteConnectionProbe probe) {
+		WriteConnectionProbe created = null!;
+		var harness = new InProcessStreamsHarness(decorateEngine: inner => {
+			(var engine, created) = WriteConnectionProbe.Around(inner);
+			return engine;
+		});
+		probe = created;
+		return harness;
+	}
+
 	// Appends the given event labels to a stream. A label is both the event's deterministic id
 	// (MostSignificantBits == LeastSignificantBits == label) and its payload, so re-appending the same
 	// label re-sends the same event id — exactly what the idempotency dedupe keys on. expectedVersion

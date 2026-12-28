@@ -11,6 +11,10 @@ public class WriteConnectionProbe : DispatchProxy {
 
 	public int Requested => Volatile.Read(ref _requested);
 	private volatile bool _down;
+
+	// Runs before each engine call with the member's name, so a test can block or fail the write at that point.
+	public Action<string>? Before { get; set; }
+
 	private DbConnection? _latest;
 
 	public static (IStorageEngine Engine, WriteConnectionProbe Probe) Around(IStorageEngine inner) {
@@ -29,6 +33,7 @@ public class WriteConnectionProbe : DispatchProxy {
 	public void BringStoreBack() => _down = false;
 
 	protected override object? Invoke(MethodInfo? method, object?[]? args) {
+		Before?.Invoke(method!.Name);
 		if (method!.Name == nameof(IStorageEngine.CreateWriteConnection)) {
 			Interlocked.Increment(ref _requested);
 			if (_down) {

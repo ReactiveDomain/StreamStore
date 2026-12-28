@@ -13,7 +13,7 @@ public class postgres_writer_session {
 
 	[Fact]
 	public async Task every_write_uses_the_session_that_holds_the_lock() {
-		using var harness = CreateHarness(out var probe);
+		using var harness = InProcessStreamsHarness.WithProbe(out var probe);
 
 		for (var version = -1; version < 4; version++) {
 			await harness.AppendAsync("orders-1", version, version + 2);
@@ -24,19 +24,38 @@ public class postgres_writer_session {
 
 	[Fact]
 	public async Task losing_the_session_fails_one_write_and_the_next_one_recovers() {
-		using var harness = CreateHarness(out _);
+		using var harness = new InProcessStreamsHarness();
 		await harness.AppendAsync("orders-1", -1, 1);
 
 		EndWriterSession(harness.ConnectionString);
 
-		await Assert.ThrowsAsync<RpcException>(() => harness.AppendAsync("orders-1", 0, 2).WaitAsync(Hang));
+		var lost = await Assert.ThrowsAsync<RpcException>(() =>
+			harness.AppendAsync("orders-1", 0, 2).WaitAsync(Hang));
+		Assert.Equal(StatusCode.Unavailable, lost.StatusCode); // retryable, unlike FailedPrecondition
 		await harness.AppendAsync("orders-1", 0, 2).WaitAsync(Hang);
 		Assert.Equal([1L, 2L], (await harness.ReadStreamAsync("orders-1")).Select(e => e.IdMsb));
 	}
 
 	[Fact]
+	public async Task a_delete_that_finds_the_session_gone_is_also_retryable() {
+		using var harness = new InProcessStreamsHarness();
+		await harness.AppendAsync("orders-1", -1, 1);
+
+		EndWriterSession(harness.ConnectionString);
+		var delete = await Assert.ThrowsAsync<RpcException>(() => harness.DeleteAsync("orders-1", 0).WaitAsync(Hang));
+		Assert.Equal(StatusCode.Unavailable, delete.StatusCode);
+		await harness.DeleteAsync("orders-1", 0).WaitAsync(Hang);
+
+		EndWriterSession(harness.ConnectionString);
+		var tombstone = await Assert.ThrowsAsync<RpcException>(() =>
+			harness.TombstoneAsync("orders-1", -2).WaitAsync(Hang));
+		Assert.Equal(StatusCode.Unavailable, tombstone.StatusCode);
+		await harness.TombstoneAsync("orders-1", -2).WaitAsync(Hang);
+	}
+
+	[Fact]
 	public async Task an_instance_that_lost_the_lock_cannot_write_until_it_holds_it_again() {
-		using var harness = CreateHarness(out _);
+		using var harness = new InProcessStreamsHarness();
 		await harness.AppendAsync("orders-1", -1, 1);
 
 		EndWriterSession(harness.ConnectionString);
@@ -57,16 +76,6 @@ public class postgres_writer_session {
 		// Back in charge, it must build on what the successor wrote: revision 1 and the positions after it.
 		await harness.AppendAsync("orders-1", 1, 4).WaitAsync(Hang);
 		Assert.Equal([1L, 3L, 4L], (await harness.ReadStreamAsync("orders-1")).Select(e => e.IdMsb));
-	}
-
-	private static InProcessStreamsHarness CreateHarness(out WriteConnectionProbe probe) {
-		WriteConnectionProbe created = null!;
-		var harness = new InProcessStreamsHarness(decorateEngine: inner => {
-			(var engine, created) = WriteConnectionProbe.Around(inner);
-			return engine;
-		});
-		probe = created;
-		return harness;
 	}
 
 	private static void EndWriterSession(string connectionString) {

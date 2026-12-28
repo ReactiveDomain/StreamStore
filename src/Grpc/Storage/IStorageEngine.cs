@@ -50,5 +50,7 @@ public interface IStorageEngine : IDisposable {
 	void Backup(DbConnection writeConnection, FileInfo backupFile, ILogger logger);
 
 	// ── Write lifecycle ───────────────────────────────────────────────────────────────────────────────────────────
+	/// <summary>Called after each append, delete or tombstone commits, on the connection that wrote it.</summary>
+	/// <remarks>The write is already durable, so an exception is logged and does not fail the request.</remarks>
 	void OnWriteSucceeded(DbConnection connection);
 }
