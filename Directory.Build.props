@@ -13,6 +13,16 @@
 		<ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 	</PropertyGroup>
 
+	<PropertyGroup>
+		<LibTargetFrameworks Condition="'$(LibTargetFrameworks)' == ''">net10.0;net11.0</LibTargetFrameworks>
+		<TestTargetFrameworks Condition="'$(TestTargetFrameworks)' == ''">net10.0;net11.0</TestTargetFrameworks>
+	</PropertyGroup>
+
+	<!-- Runtime async is chosen per assembly when it is compiled, so net10.0 keeps the compiler's state machines. -->
+	<PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<Features>$(Features);runtime-async=on</Features>
+	</PropertyGroup>
+
 	<ItemGroup>
 		<PackageReference Include="MinVer" Version="6.0.0" PrivateAssets="All" />
 	</ItemGroup>

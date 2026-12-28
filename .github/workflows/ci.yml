@@ -28,6 +28,22 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
+    env:
+
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
     steps:
 
       - uses: actions/checkout@v4
@@ -36,7 +52,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Sqlite main tiers (shared host + DB)
 
@@ -58,6 +74,22 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
+    env:
+
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
     steps:
 
       - uses: actions/checkout@v4
@@ -66,7 +98,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Sqlite private-server tier
 
@@ -82,6 +114,22 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
+    env:
+
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
     steps:
 
       - uses: actions/checkout@v4
@@ -90,7 +138,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Sqlite dedicated-database tier
 
@@ -106,6 +154,22 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
+    env:
+
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
     steps:
 
       - uses: actions/checkout@v4
@@ -114,7 +178,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Sqlite long-running tier (ReactiveDomain)
 
@@ -129,6 +193,14 @@ jobs:
   postgres-main:
 
     runs-on: ubuntu-latest
+
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
 
     services:
 
@@ -156,6 +228,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
 
     steps:
@@ -166,7 +244,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Postgres main tiers (shared host + DB)
 
@@ -184,6 +262,14 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
     services:
 
       postgres:
@@ -210,6 +296,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
 
     steps:
@@ -220,7 +312,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Postgres private-server tier
 
@@ -232,6 +324,14 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
     services:
 
       postgres:
@@ -258,6 +358,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
 
     steps:
@@ -268,7 +374,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Postgres dedicated-database tier
 
@@ -280,6 +386,14 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
     services:
 
       postgres:
@@ -306,6 +420,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_PG_CONNECTION: Host=localhost;Port=5432;Database=streamstore_test;Username=streamstore;Password=streamstore
 
     steps:
@@ -316,7 +436,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: Postgres long-running tier (ReactiveDomain)
 
@@ -359,6 +479,14 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
+
     # Verifies StreamStore's client-facing behavior still matches KurrentDB where we intend it to. Tests that
     # assert StreamStore's *deliberate* divergences (un-delete restores events, custom $> link validation,
     # $streams lifecycle transitions, system-stream delete protection) are tagged [Trait("KurrentDb","Divergent")]
@@ -395,6 +523,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_KURRENTDB_CONNECTION: esdb://127.0.0.1:2113/?tls=false
 
     steps:
@@ -405,7 +539,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: KurrentDB gRPC compatibility tier (external target)
 
@@ -421,6 +555,14 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
     runs-on: ubuntu-latest
+
+    strategy:
+
+      fail-fast: false
+
+      matrix:
+
+        dotnet: ["10.0", "11.0"]
 
     # Informational only (non-blocking): see kurrentdb-grpc-main — StreamStore deliberately diverges from
     # KurrentDB, so parity failures here are expected and must not block a merge.
@@ -452,6 +594,12 @@ jobs:
 
     env:
 
+      # MSBuild reads these as the properties of the same name.
+
+      LibTargetFrameworks: net${{ matrix.dotnet }}
+
+      TestTargetFrameworks: net${{ matrix.dotnet }}
+
       STREAMSTORE_KURRENTDB_CONNECTION: esdb://127.0.0.1:2113/?tls=false
 
     steps:
@@ -462,7 +610,7 @@ jobs:
 
         with:
 
-          dotnet-version: "10.0.x"
+          dotnet-version: ${{ matrix.dotnet }}.x
 
       - name: KurrentDB ReactiveDomain compatibility tier (external target)
 
