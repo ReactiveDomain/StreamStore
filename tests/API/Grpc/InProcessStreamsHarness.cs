@@ -148,6 +148,20 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 		};
 	}
 
+	public ulong QueryPosition(string stream, long revision) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText =
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.stream_version = @revision;
+			""";
+		AddParameter(command, "@id", ComputeStreamNameHash(stream));
+		AddParameter(command, "@revision", revision);
+		return Convert.ToUInt64(command.ExecuteScalar() ?? throw new InvalidOperationException($"No {revision}@{stream}."));
+	}
+
 	public long? QueryStreamVersionByOriginalName(string idOriginal) {
 		using var connection = OpenData();
 		using var command = connection.CreateCommand();

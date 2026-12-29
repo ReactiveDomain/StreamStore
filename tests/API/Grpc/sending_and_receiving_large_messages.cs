@@ -31,13 +31,7 @@ public class sending_and_receiving_large_messages : IClassFixture<sending_and_re
 		using var client = new HttpClient(new HttpClientHandler {
 			ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
 		});
-		using var request = new HttpRequestMessage(HttpMethod.Post,
-			$"https://localhost:{_fixture.TestServer.BoundPort}/event_store.client.streams.Streams/Append") {
-			Version = HttpVersion.Version20,
-			VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-			Content = upload
-		};
-		request.Headers.TE.ParseAdd("trailers");
+		using var request = Append(upload);
 
 		var responding = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
 		await upload.Paused.WaitAsync(Hang);
@@ -51,6 +45,32 @@ public class sending_and_receiving_large_messages : IClassFixture<sending_and_re
 		var status = response.TrailingHeaders.Concat(response.Headers).First(header => header.Key == "grpc-status");
 		Assert.Equal(((int)StatusCode.ResourceExhausted).ToString(), status.Value.Single());
 	}
+
+	[Theory]
+	[InlineData(5 * 1024 * 1024)] // stops part way through a message the server will not read
+	[InlineData(0)] // stops after a whole message that is not a valid start to an append
+	public async Task a_rejection_reaches_a_client_that_keeps_its_request_open(int messageSize) {
+		using var client = new HttpClient(new HttpClientHandler {
+			ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+		});
+		var upload = new PausedUpload(messageSize);
+		using var request = Append(upload);
+
+		using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).WaitAsync(Hang);
+		await response.Content.ReadAsByteArrayAsync().WaitAsync(Hang);
+
+		var status = response.TrailingHeaders.Concat(response.Headers).First(header => header.Key == "grpc-status");
+		Assert.Equal(((int)(messageSize == 0 ? StatusCode.Unknown : StatusCode.ResourceExhausted)).ToString(),
+			status.Value.Single());
+	}
+
+	private HttpRequestMessage Append(HttpContent content) => new(HttpMethod.Post,
+		$"https://localhost:{_fixture.TestServer.BoundPort}/event_store.client.streams.Streams/Append") {
+		Version = HttpVersion.Version20,
+		VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+		Content = content,
+		Headers = { TE = { new TransferCodingWithQualityHeaderValue("trailers") } }
+	};
 
 	// One gRPC message whose remainder after the first 1 KB is held back until Resume.
 	private sealed class PausedUpload : HttpContent {
@@ -69,11 +89,12 @@ public class sending_and_receiving_large_messages : IClassFixture<sending_and_re
 
 		protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context) {
 			// Within the initial flow-control window, so it is sent even if the server reads nothing.
-			await stream.WriteAsync(_message.AsMemory(0, 1024));
+			var firstPart = Math.Min(1024, _message.Length);
+			await stream.WriteAsync(_message.AsMemory(0, firstPart));
 			await stream.FlushAsync();
 			_paused.SetResult();
 			await _resumed.Task;
-			await stream.WriteAsync(_message.AsMemory(1024));
+			await stream.WriteAsync(_message.AsMemory(firstPart));
 		}
 
 		protected override bool TryComputeLength(out long length) {

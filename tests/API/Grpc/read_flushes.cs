@@ -39,6 +39,21 @@ public class read_flushes : IDisposable {
 	}
 
 	[Fact]
+	public async Task every_event_of_a_filtered_read_is_flushed() {
+		await Append(events: 40, size: 10);
+
+		var writer = new FlushRecordingWriter();
+		await Read(writer, options => {
+			options.All = new() { Start = new() };
+			options.Count = 1000;
+			options.Filter = new() { EventType = new() { Prefix = { "test-event" } }, Max = 32 };
+		});
+
+		Assert.Equal(40, writer.Events);
+		Assert.Equal(0, writer.MostUnflushedResponses);
+	}
+
+	[Fact]
 	public async Task every_event_of_a_subscription_is_flushed() {
 		await Append(events: 40, size: 10);
 		using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));

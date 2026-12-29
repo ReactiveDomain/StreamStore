@@ -39,18 +39,9 @@ partial class Streams {
 			byte[] jsonMetadata)>();
 
 		var size = 0;
-		// A limit violation is deferred rather than thrown mid-stream: on a client-streaming call, throwing
-		// while the client is still writing half-closes the call and races the trailing status, so the client
-		// sometimes observes Cancelled instead of the InvalidArgument error. We keep reading (draining) the rest
-		// of the request stream and throw once it completes, so the client reliably receives the real status.
-		RpcException? requestError = null;
 		while (await requestStream.MoveNext()) {
 			if (requestStream.Current.ContentCase != AppendReq.ContentOneofCase.ProposedMessage)
 				throw new InvalidOperationException();
-
-			if (requestError is not null) {
-				continue; // already rejected — drain remaining messages without processing them
-			}
 
 			var proposedMessage = requestStream.Current.ProposedMessage;
 			var data = proposedMessage.Data.ToByteArray();
@@ -69,29 +60,25 @@ partial class Streams {
 			// offending property instead of a storage-layer fault raised at commit, and no engine gets the
 			// chance to coerce an over-long value into range on the way in.
 			if (eventType.Length > Constants.Limits.MaxTypeLength) {
-				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.Type, eventType.Length,
+				throw RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.Type, eventType.Length,
 					Constants.Limits.MaxTypeLength);
-				continue;
 			}
 
 			if (contentType.Length > Constants.Limits.MaxContentTypeLength) {
-				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.ContentType,
+				throw RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.ContentType,
 					contentType.Length, Constants.Limits.MaxContentTypeLength);
-				continue;
 			}
 
 			var eventSize = data.Length + metadata.Length + eventType.Length;
 			if (eventSize > _maxEventSize) {
-				requestError = RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
+				throw RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
 					_maxEventSize);
-				continue;
 			}
 
 			size += data.Length;
 
 			if (size > _maxAppendSize) {
-				requestError = RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
-				continue;
+				throw RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
 			}
 
 			events.Add((
@@ -101,10 +88,6 @@ partial class Streams {
 				contentType,
 				data,
 				metadata));
-		}
-
-		if (requestError is not null) {
-			throw requestError;
 		}
 
 		var partition = ResolvePartition(context);

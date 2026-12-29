@@ -160,6 +160,73 @@ public sealed class idempotency_cold_path : IDisposable {
 			(await _harness.AppendAsync(stream, 1, D)).ResultCase);
 	}
 
+	[Fact]
+	public async Task retry_after_other_writes_reports_the_position_of_its_own_events() {
+		var stream = "idem-retry-position";
+		var original = await _harness.AppendAsync(stream, NoStream, A, B);
+		var later = await _harness.AppendAsync("idem-retry-position-other", NoStream, C);
+
+		var retry = await _harness.AppendAsync(stream, NoStream, A, B);
+
+		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal(_harness.QueryPosition(stream, 1), retry.Success.Position.CommitPosition);
+		Assert.InRange(retry.Success.Position.CommitPosition, 1ul, original.Success.Position.CommitPosition);
+		Assert.True(later.Success.Position.CommitPosition > retry.Success.Position.CommitPosition);
+	}
+
+	[Fact]
+	public async Task retry_of_an_append_that_recreated_a_stream_succeeds_without_writing() {
+		var stream = "idem-retry-recreate";
+		await _harness.AppendAsync(stream, NoStream, X, A);
+		await _harness.DeleteAsync(stream, Any);
+		var original = await _harness.AppendAsync(stream, NoStream, B, C);
+		await _harness.AppendAsync(stream, 3, D);
+		var before = _harness.CountMessages();
+
+		var retry = await _harness.AppendAsync(stream, NoStream, B, C);
+
+		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal(original.Success.CurrentRevision, retry.Success.CurrentRevision);
+		Assert.Equal(_harness.QueryPosition(stream, 3), retry.Success.Position.CommitPosition);
+		Assert.Equal(before, _harness.CountMessages());
+	}
+
+	[Theory]
+	[InlineData(A)] // stored before the delete, and not first
+	[InlineData(C)] // stored by the recreate, but not first
+	[InlineData(D)] // stored after the recreate
+	[InlineData(B, D)] // only partly the recreate
+	[InlineData(E)] // never stored
+	public async Task no_stream_append_to_a_recreated_stream_of_anything_else_is_a_conflict(params int[] labels) {
+		var stream = "idem-retry-recreate-conflict";
+		await _harness.AppendAsync(stream, NoStream, X, A);
+		await _harness.DeleteAsync(stream, Any);
+		await _harness.AppendAsync(stream, NoStream, B, C);
+		await _harness.AppendAsync(stream, 3, D);
+
+		var response = await _harness.AppendAsync(stream, NoStream, labels);
+
+		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
+	}
+
+	[Fact]
+	public async Task retry_of_metadata_that_undeleted_its_stream_reports_what_the_original_did() {
+		var stream = "idem-retry-undelete";
+		await _harness.AppendAsync(stream, NoStream, X);
+		await _harness.DeleteAsync(stream, Any);
+		var metastream = "$$" + stream;
+		var deletedAt = _harness.QueryStreamVersion(metastream);
+		var original = await _harness.AppendAsync(metastream, deletedAt, A);
+
+		var retry = await _harness.AppendAsync(metastream, deletedAt, A);
+
+		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal((ulong)deletedAt + 2, original.Success.CurrentRevision);
+		Assert.Equal(original.Success, retry.Success);
+		Assert.Equal(AppendResp.ResultOneofCase.Success,
+			(await _harness.AppendAsync(metastream, (long)retry.Success.CurrentRevision, B)).ResultCase);
+	}
+
 	[Theory]
 	[InlineData(D)] // never stored
 	[InlineData(B)] // stored, at another revision

@@ -58,15 +58,16 @@ partial class Streams {
 		var partition = ResolvePartition(context);
 		EnsurePartition(partition);
 
-		var isSubscription = countOptionsCase == CountOptionOneofCase.Subscription;
+		// These can go a long time between events, a subscription waiting and a filter scanning past what does not match,
+		// so nothing may be held back from them. Any other read soon fills a group or ends, which flushes what is left.
+		var flushEveryResponse = countOptionsCase == CountOptionOneofCase.Subscription
+								 || filterOptionsCase == FilterOptionOneofCase.Filter;
 		var unflushedResponses = 0;
 		var unflushedBytes = 0;
 
 		await foreach (var readResponse in Enumerate(streamOptionsCase, countOptionsCase, readDirection,
 						   filterOptionsCase, options, partition, context.CancellationToken)) {
-			// A subscription can wait indefinitely for its next event, so nothing may be held back from it. A read
-			// always ends, and that flushes whatever is left.
-			if (!isSubscription) {
+			if (!flushEveryResponse) {
 				unflushedBytes += readResponse.CalculateSize();
 				var flush = ++unflushedResponses == MaxUnflushedResponses || unflushedBytes >= MaxUnflushedBytes;
 				responseStream.WriteOptions = flush ? null : WithoutFlush;
