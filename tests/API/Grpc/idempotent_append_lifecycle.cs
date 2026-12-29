@@ -67,6 +67,18 @@ public sealed class idempotent_append_lifecycle : IDisposable {
 	}
 
 	[Fact]
+	public async Task repeated_soft_delete_reports_the_position_of_the_first() {
+		const int A = 71, B = 72;
+		const string stream = "lifecycle-repeat-delete";
+
+		await _harness.AppendAsync(stream, NoStream, A);
+		var original = await _harness.DeleteAsync(stream, Any);
+		await _harness.AppendAsync("lifecycle-repeat-delete-other", NoStream, B);
+
+		Assert.Equal(original, await _harness.DeleteAsync(stream, Any));
+	}
+
+	[Fact]
 	public async Task empty_append_to_soft_deleted_stream_throws_stream_deleted() {
 		const int A = 41;
 		const string stream = "lifecycle-empty-soft";

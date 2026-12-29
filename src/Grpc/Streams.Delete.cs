@@ -150,6 +150,21 @@ partial class Streams {
 		_ => expectedVersion == revision
 	};
 
+	private long? FindLastSoftDelete(DbCommand command, StreamName streamName) {
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @metastream AND m.type = @type
+			ORDER BY m.stream_version DESC
+			LIMIT 1;
+			""";
+		command.AddWithValue("@metastream", MetastreamOf(streamName).HashedName);
+		command.AddWithValue("@type", Constants.EventTypes.StreamSoftDeleted);
+		return ReadNullableLong(command);
+	}
+
 	private DeleteResp DeleteStreamInternal(PartitionWriter writer, StreamName streamName, long expectedVersion) {
 		using var transaction = writer.BeginWriteTransaction();
 		using var command = writer.Connection.CreateCommand();
@@ -181,9 +196,10 @@ partial class Streams {
 		// re-bump its version). This is the authoritative behaviour — see the
 		// soft_deleting_an_already_soft_deleted_stream_is_idempotent test.
 		if (softDeleted) {
-			var lastPosition = GetLastUsedGlobalPosition(writer);
+			// The delete's own position, so that events written since are still news to this caller.
+			var deletedAt = FindLastSoftDelete(command, streamName) ?? GetLastUsedGlobalPosition(writer);
 			return new DeleteResp {
-				Position = new() { CommitPosition = (ulong)lastPosition, PreparePosition = (ulong)lastPosition }
+				Position = new() { CommitPosition = (ulong)deletedAt, PreparePosition = (ulong)deletedAt }
 			};
 		}
 

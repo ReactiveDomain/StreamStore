@@ -119,16 +119,7 @@ partial class Streams {
 					RollbackStreamHeaderCacheScope(writer);
 					if (state == Constants.Streams.StateActive
 						&& FindStoredAppend(command, streamName, streamIdInternal, expectedVersion, events) is { } stored) {
-						return new AppendResp {
-							Success = new AppendResp.Types.Success {
-								// Not the head of the stream or of the log: events written since are news to this caller.
-								CurrentRevision = (ulong)stored.Revision,
-								Position = new() {
-									CommitPosition = (ulong)stored.Position,
-									PreparePosition = (ulong)stored.Position
-								}
-							}
-						};
+						return BuildStoredAppendResponse(command, streamName, stored.Revision, stored.Position);
 					}
 
 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
@@ -217,7 +208,7 @@ partial class Streams {
 	}
 
 	// Recognises the retry of an append whose acknowledgement was lost: exactly these events, in this order, directly
-	// after the revision the caller pinned. Anything less is a real conflict. Returns where that append ended.
+	// after the revision the caller pinned. Anything less is a real conflict. Returns where the last of them is stored.
 	private (long Revision, long Position)? FindStoredAppend(DbCommand command, StreamName streamName,
 		long streamIdInternal, long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
@@ -234,16 +225,24 @@ partial class Streams {
 			position = FindEventsAfter(command, streamIdInternal, after, events);
 		}
 
-		if (position is null) {
-			return null;
-		}
+		return position is null ? null : (after + events.Count, position.Value);
+	}
 
-		var revision = after + events.Count;
+	// Answers a retry with where its own events ended, not the head of the stream or of the log: events written since are
+	// news to this caller.
+	private AppendResp BuildStoredAppendResponse(DbCommand command, StreamName streamName, long revision, long position) {
 		// Writing metadata to a soft-deleted stream un-deletes it, and that append then ends at the marker rather than at
 		// its own last event. A marker can only directly follow metadata that was written that way.
-		return IsMetastream(streamName) && FindUndeleteMarkerAt(command, streamIdInternal, revision + 1) is { } marker
-			? (revision + 1, marker)
-			: (revision, position.Value);
+		if (IsMetastream(streamName) && FindUndeleteMarkerAt(command, streamName, revision + 1) is { } marker) {
+			(revision, position) = (revision + 1, marker);
+		}
+
+		return new AppendResp {
+			Success = new AppendResp.Types.Success {
+				CurrentRevision = (ulong)revision,
+				Position = new() { CommitPosition = (ulong)position, PreparePosition = (ulong)position }
+			}
+		};
 	}
 
 	// The position of the last of these events, if they are stored in this order directly after a revision.
@@ -303,11 +302,15 @@ partial class Streams {
 		return ReadNullableLong(command);
 	}
 
-	private long? FindUndeleteMarkerAt(DbCommand command, long streamIdInternal, long revision) {
+	private long? FindUndeleteMarkerAt(DbCommand command, StreamName metastream, long revision) {
 		command.Parameters.Clear();
 		command.CommandText =
-			"SELECT position FROM messages WHERE stream_id_internal = @id AND stream_version = @revision AND type = @type;";
-		command.AddWithValue("@id", streamIdInternal);
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.stream_version = @revision AND m.type = @type;
+			""";
+		command.AddWithValue("@id", metastream.HashedName);
 		command.AddWithValue("@revision", revision);
 		command.AddWithValue("@type", Constants.EventTypes.StreamUndeleted);
 		return ReadNullableLong(command);

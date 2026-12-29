@@ -97,7 +97,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			new FakeServerCallContext(CancellationToken.None));
 	}
 
-	public async Task DeleteAsync(string stream, long expectedRevision) {
+	public async Task<DeleteResp> DeleteAsync(string stream, long expectedRevision) {
 		var options = new DeleteReq.Types.Options {
 			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
 		};
@@ -113,7 +113,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 				break;
 		}
 
-		await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
+		return await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
 	}
 
 	public async Task TombstoneAsync(string stream, long expectedRevision) {

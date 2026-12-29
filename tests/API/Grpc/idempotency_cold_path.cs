@@ -160,15 +160,18 @@ public sealed class idempotency_cold_path : IDisposable {
 			(await _harness.AppendAsync(stream, 1, D)).ResultCase);
 	}
 
-	[Fact]
-	public async Task retry_after_other_writes_reports_the_position_of_its_own_events() {
+	[Theory]
+	[InlineData(NoStream)]
+	[InlineData(Any)]
+	public async Task retry_after_other_writes_reports_where_its_own_events_are(long expectedVersion) {
 		var stream = "idem-retry-position";
-		var original = await _harness.AppendAsync(stream, NoStream, A, B);
-		var later = await _harness.AppendAsync("idem-retry-position-other", NoStream, C);
+		var original = await _harness.AppendAsync(stream, expectedVersion, A, B);
+		var later = await _harness.AppendAsync(stream, 1, C);
 
-		var retry = await _harness.AppendAsync(stream, NoStream, A, B);
+		var retry = await _harness.AppendAsync(stream, expectedVersion, A, B);
 
 		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
+		Assert.Equal(1ul, retry.Success.CurrentRevision);
 		Assert.Equal(_harness.QueryPosition(stream, 1), retry.Success.Position.CommitPosition);
 		Assert.InRange(retry.Success.Position.CommitPosition, 1ul, original.Success.Position.CommitPosition);
 		Assert.True(later.Success.Position.CommitPosition > retry.Success.Position.CommitPosition);
@@ -209,16 +212,19 @@ public sealed class idempotency_cold_path : IDisposable {
 		Assert.Equal(AppendResp.ResultOneofCase.WrongExpectedVersion, response.ResultCase);
 	}
 
-	[Fact]
-	public async Task retry_of_metadata_that_undeleted_its_stream_reports_what_the_original_did() {
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task retry_of_metadata_that_undeleted_its_stream_reports_what_the_original_did(bool pinned) {
 		var stream = "idem-retry-undelete";
 		await _harness.AppendAsync(stream, NoStream, X);
 		await _harness.DeleteAsync(stream, Any);
 		var metastream = "$$" + stream;
 		var deletedAt = _harness.QueryStreamVersion(metastream);
-		var original = await _harness.AppendAsync(metastream, deletedAt, A);
+		var original = await _harness.AppendAsync(metastream, pinned ? deletedAt : Any, A);
+		await _harness.AppendAsync(stream, 0, C);
 
-		var retry = await _harness.AppendAsync(metastream, deletedAt, A);
+		var retry = await _harness.AppendAsync(metastream, pinned ? deletedAt : Any, A);
 
 		Assert.Equal(AppendResp.ResultOneofCase.Success, retry.ResultCase);
 		Assert.Equal((ulong)deletedAt + 2, original.Success.CurrentRevision);
