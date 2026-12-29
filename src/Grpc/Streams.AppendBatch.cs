@@ -118,15 +118,8 @@ partial class Streams {
 				if (!VersionSatisfied(revision)) {
 					RollbackStreamHeaderCacheScope(writer);
 					if (state == Constants.Streams.StateActive
-					    && IsAlreadyStored(command, streamIdInternal, expectedVersion, revision, events)) {
-						var storedPosition = (ulong)CurrentGlobalPosition(writer, command);
-						return new AppendResp {
-							Success = new AppendResp.Types.Success {
-								// The batch's own last revision, not the head: events written since are news to this caller.
-								CurrentRevision = (ulong)(expectedVersion + events.Count),
-								Position = new() { CommitPosition = storedPosition, PreparePosition = storedPosition }
-							}
-						};
+						&& FindStoredAppend(command, streamName, streamIdInternal, expectedVersion, events) is { } stored) {
+						return BuildStoredAppendResponse(command, streamName, stored.Revision, stored.Position);
 					}
 
 					return BuildWrongExpectedVersionResponse(expectedVersion, revision);
@@ -215,39 +208,118 @@ partial class Streams {
 	}
 
 	// Recognises the retry of an append whose acknowledgement was lost: exactly these events, in this order, directly
-	// after the revision the caller pinned. Anything less is a real conflict.
-	private bool IsAlreadyStored(DbCommand command, long streamIdInternal, long expectedVersion, long revision,
+	// after the revision the caller pinned. Anything less is a real conflict. Returns where the last of them is stored.
+	private (long Revision, long Position)? FindStoredAppend(DbCommand command, StreamName streamName,
+		long streamIdInternal, long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
 		// Below NoStream (-1) are Any and StreamExists, which pin no revision.
-		if (expectedVersion < -1 || expectedVersion + events.Count > revision) {
-			return false;
+		if (expectedVersion < -1) {
+			return null;
 		}
 
+		var position = FindEventsAfter(command, streamIdInternal, expectedVersion, events);
+		var after = expectedVersion;
+		if (position is null && expectedVersion == -1
+							 && FindRecreate(command, streamName, streamIdInternal, events[0].eventId) is { } recreatedAfter) {
+			after = recreatedAfter;
+			position = FindEventsAfter(command, streamIdInternal, after, events);
+		}
+
+		return position is null ? null : (after + events.Count, position.Value);
+	}
+
+	// Answers a retry with where its own events ended, not the head of the stream or of the log: events written since are
+	// news to this caller.
+	private AppendResp BuildStoredAppendResponse(DbCommand command, StreamName streamName, long revision, long position) {
+		// Writing metadata to a soft-deleted stream un-deletes it, and that append then ends at the marker rather than at
+		// its own last event. A marker can only directly follow metadata that was written that way.
+		if (IsMetastream(streamName) && FindUndeleteMarkerAt(command, streamName, revision + 1) is { } marker) {
+			(revision, position) = (revision + 1, marker);
+		}
+
+		return new AppendResp {
+			Success = new AppendResp.Types.Success {
+				CurrentRevision = (ulong)revision,
+				Position = new() { CommitPosition = (ulong)position, PreparePosition = (ulong)position }
+			}
+		};
+	}
+
+	// The position of the last of these events, if they are stored in this order directly after a revision.
+	private long? FindEventsAfter(DbCommand command, long streamIdInternal, long after,
+		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
 		command.Parameters.Clear();
 		command.CommandText =
 			"""
-			SELECT event_id
+			SELECT event_id, position
 			FROM messages
 			WHERE stream_id_internal = @id AND stream_version > @after AND stream_version <= @last
 			ORDER BY stream_version;
 			""";
 		command.AddWithValue("@id", streamIdInternal);
-		command.AddWithValue("@after", expectedVersion);
-		command.AddWithValue("@last", expectedVersion + events.Count);
+		command.AddWithValue("@after", after);
+		command.AddWithValue("@last", after + events.Count);
 
-		var stored = 0;
+		var found = 0;
+		var position = 0L;
 		using (var reader = command.ExecuteReaderLogged(_logger)) {
 			while (reader.Read()) {
-				if (new Guid((byte[])reader.GetValue(0)) != events[stored].eventId.ToGuid()) {
-					return false;
+				if (new Guid((byte[])reader.GetValue(0)) != events[found].eventId.ToGuid()) {
+					return null;
 				}
 
-				stored++;
+				position = reader.GetInt64(1);
+				found++;
 			}
 		}
 
 		command.Parameters.Clear();
-		return stored == events.Count;
+		return found == events.Count ? position : null;
+	}
+
+	// A soft-deleted stream accepts NoStream and keeps its old events, so what recreated it is stored after them. Returns
+	// the revision before this event if the stream was soft-deleted between the two.
+	private long? FindRecreate(DbCommand command, StreamName streamName, long streamIdInternal, Uuid eventId) {
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT p.stream_version
+			FROM messages e INNER JOIN messages p
+				ON p.stream_id_internal = e.stream_id_internal AND p.stream_version = e.stream_version - 1
+			WHERE e.stream_id_internal = @id AND e.event_id = @eventId AND @softDeleted = (
+				SELECT m.type
+				FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+				WHERE s.id = @metastream AND m.type IN (@softDeleted, @undeleted)
+				  AND m.position > p.position AND m.position < e.position
+				ORDER BY m.stream_version DESC
+				LIMIT 1);
+			""";
+		command.AddWithValue("@id", streamIdInternal);
+		command.AddWithValue("@eventId", eventId.ToGuid().ToByteArray());
+		command.AddWithValue("@metastream", MetastreamOf(streamName).HashedName);
+		command.AddWithValue("@softDeleted", Constants.EventTypes.StreamSoftDeleted);
+		command.AddWithValue("@undeleted", Constants.EventTypes.StreamUndeleted);
+		return ReadNullableLong(command);
+	}
+
+	private long? FindUndeleteMarkerAt(DbCommand command, StreamName metastream, long revision) {
+		command.Parameters.Clear();
+		command.CommandText =
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.stream_version = @revision AND m.type = @type;
+			""";
+		command.AddWithValue("@id", metastream.HashedName);
+		command.AddWithValue("@revision", revision);
+		command.AddWithValue("@type", Constants.EventTypes.StreamUndeleted);
+		return ReadNullableLong(command);
+	}
+
+	private long? ReadNullableLong(DbCommand command) {
+		var result = command.ExecuteScalarLogged(_logger);
+		command.Parameters.Clear();
+		return result is null or DBNull ? null : Convert.ToInt64(result);
 	}
 
 	private AppendBatchPlan BuildAppendBatchPlan(

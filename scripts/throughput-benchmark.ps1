@@ -26,13 +26,13 @@ $repo = Split-Path -Parent $PSScriptRoot
 $bench = Join-Path $repo "tools/Benchmark/Benchmark.csproj"
 
 dotnet build $bench -c Release --nologo -v q | Out-Null
-$dll = Join-Path $repo "tools/Benchmark/bin/Release/net10.0/Benchmark.dll"
+if ($LASTEXITCODE -ne 0) { throw "The benchmark client did not build." }
 
 function Run([string]$target, [int]$batch) {
     $env:TARGET = $target; $env:BATCH = "$batch"; $env:PER_WRITER = "$PerWriter"
     $env:WRITERS = "$Writers"; $env:READERS = "$Readers"; $env:SEED = "$Seed"; $env:EVENT_SIZE = "$EventSize"
-    & dotnet $dll | Out-Null      # warmup
-    & dotnet $dll
+    & dotnet run --project $bench -c Release --no-build | Out-Null      # warmup
+    & dotnet run --project $bench -c Release --no-build
 }
 
 foreach ($batch in $Batches) {

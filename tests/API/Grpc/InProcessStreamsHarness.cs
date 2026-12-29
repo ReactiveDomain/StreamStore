@@ -97,7 +97,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			new FakeServerCallContext(CancellationToken.None));
 	}
 
-	public async Task DeleteAsync(string stream, long expectedRevision) {
+	public async Task<DeleteResp> DeleteAsync(string stream, long expectedRevision) {
 		var options = new DeleteReq.Types.Options {
 			StreamIdentifier = new StreamIdentifier { StreamName = ByteString.CopyFromUtf8(stream) }
 		};
@@ -113,7 +113,7 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 				break;
 		}
 
-		await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
+		return await Streams.Delete(new DeleteReq { Options = options }, new FakeServerCallContext(CancellationToken.None));
 	}
 
 	public async Task TombstoneAsync(string stream, long expectedRevision) {
@@ -146,6 +146,20 @@ internal sealed class InProcessStreamsHarness : IDisposable {
 			int i => i,
 			_ => -1
 		};
+	}
+
+	public ulong QueryPosition(string stream, long revision) {
+		using var connection = OpenData();
+		using var command = connection.CreateCommand();
+		command.CommandText =
+			"""
+			SELECT m.position
+			FROM messages m INNER JOIN streams s ON m.stream_id_internal = s.id_internal
+			WHERE s.id = @id AND m.stream_version = @revision;
+			""";
+		AddParameter(command, "@id", ComputeStreamNameHash(stream));
+		AddParameter(command, "@revision", revision);
+		return Convert.ToUInt64(command.ExecuteScalar() ?? throw new InvalidOperationException($"No {revision}@{stream}."));
 	}
 
 	public long? QueryStreamVersionByOriginalName(string idOriginal) {

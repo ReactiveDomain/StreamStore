@@ -39,18 +39,9 @@ partial class Streams {
 			byte[] jsonMetadata)>();
 
 		var size = 0;
-		// A limit violation is deferred rather than thrown mid-stream: on a client-streaming call, throwing
-		// while the client is still writing half-closes the call and races the trailing status, so the client
-		// sometimes observes Cancelled instead of the InvalidArgument error. We keep reading (draining) the rest
-		// of the request stream and throw once it completes, so the client reliably receives the real status.
-		RpcException? requestError = null;
 		while (await requestStream.MoveNext()) {
 			if (requestStream.Current.ContentCase != AppendReq.ContentOneofCase.ProposedMessage)
 				throw new InvalidOperationException();
-
-			if (requestError is not null) {
-				continue; // already rejected — drain remaining messages without processing them
-			}
 
 			var proposedMessage = requestStream.Current.ProposedMessage;
 			var data = proposedMessage.Data.ToByteArray();
@@ -69,29 +60,25 @@ partial class Streams {
 			// offending property instead of a storage-layer fault raised at commit, and no engine gets the
 			// chance to coerce an over-long value into range on the way in.
 			if (eventType.Length > Constants.Limits.MaxTypeLength) {
-				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.Type, eventType.Length,
+				throw RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.Type, eventType.Length,
 					Constants.Limits.MaxTypeLength);
-				continue;
 			}
 
 			if (contentType.Length > Constants.Limits.MaxContentTypeLength) {
-				requestError = RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.ContentType,
+				throw RpcExceptions.MetadataPropertyTooLong(Constants.Metadata.ContentType,
 					contentType.Length, Constants.Limits.MaxContentTypeLength);
-				continue;
 			}
 
 			var eventSize = data.Length + metadata.Length + eventType.Length;
 			if (eventSize > _maxEventSize) {
-				requestError = RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
+				throw RpcExceptions.MaxAppendEventSizeExceeded(proposedMessage.Id.ToString(), eventSize,
 					_maxEventSize);
-				continue;
 			}
 
 			size += data.Length;
 
 			if (size > _maxAppendSize) {
-				requestError = RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
-				continue;
+				throw RpcExceptions.MaxAppendSizeExceeded(_maxAppendSize);
 			}
 
 			events.Add((
@@ -101,10 +88,6 @@ partial class Streams {
 				contentType,
 				data,
 				metadata));
-		}
-
-		if (requestError is not null) {
-			throw requestError;
 		}
 
 		var partition = ResolvePartition(context);
@@ -128,16 +111,16 @@ partial class Streams {
 	private AppendResp RetryAppendStrippingIdempotentEvents(PartitionWriter writer, StreamName streamName,
 		long expectedVersion,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
-		var existing = GetExistingEventIds(writer, streamName, events);
+		var existing = GetExistingEvents(writer, streamName, events);
 
 		var firstNew = 0;
-		while (firstNew < events.Count && existing.Contains(events[firstNew].eventId.ToGuid())) {
+		while (firstNew < events.Count && existing.ContainsKey(events[firstNew].eventId.ToGuid())) {
 			firstNew++;
 		}
 
 		var newEvents = events.GetRange(firstNew, events.Count - firstNew);
 
-		if (newEvents.Any(e => existing.Contains(e.eventId.ToGuid()))) {
+		if (newEvents.Any(e => existing.ContainsKey(e.eventId.ToGuid()))) {
 			using var command = writer.Connection.CreateCommand();
 			return BuildWrongExpectedVersionResponse(expectedVersion, GetStreamVersion(command, streamName));
 		}
@@ -152,6 +135,12 @@ partial class Streams {
 			using var conflictCommand = writer.Connection.CreateCommand();
 			return BuildWrongExpectedVersionResponse(expectedVersion,
 				GetStreamVersion(conflictCommand, streamName));
+		}
+
+		if (newEvents.Count == 0 && response.ResultCase == AppendResp.ResultOneofCase.Success) {
+			using var storedCommand = writer.Connection.CreateCommand();
+			var last = existing.Values.MaxBy(e => e.Revision);
+			return BuildStoredAppendResponse(storedCommand, streamName, last.Revision, last.Position);
 		}
 
 		return response;
@@ -186,19 +175,10 @@ partial class Streams {
 	// bound-parameter cap.
 	private const int EventIdProbeChunkSize = 500;
 
-	private HashSet<Guid> GetExistingEventIds(PartitionWriter writer, StreamName streamName,
+	private Dictionary<Guid, (long Revision, long Position)> GetExistingEvents(PartitionWriter writer, StreamName streamName,
 		List<(Uuid eventId, string eventType, string contentType, byte[] data, byte[] metadata)> events) {
-		var candidateIds = new List<Guid>();
-		var result = new HashSet<Guid>();
-		foreach (var (eventId, _, _, _, _) in events) {
-			var id = eventId.ToGuid();
-			if (result.Add(id)) {
-				candidateIds.Add(id);
-			}
-		}
-
-		// result was reused above to de-dupe candidateIds; reset it to hold the actual hits.
-		result.Clear();
+		var candidateIds = events.Select(e => e.eventId.ToGuid()).Distinct().ToList();
+		var result = new Dictionary<Guid, (long Revision, long Position)>();
 		if (candidateIds.Count == 0) {
 			return result;
 		}
@@ -219,7 +199,7 @@ partial class Streams {
 			command.Parameters.Clear();
 			command.CommandText =
 				$"""
-				SELECT m.event_id
+				SELECT m.event_id, m.stream_version, m.position
 				FROM messages m JOIN streams s ON s.id_internal = m.stream_id_internal
 				WHERE s.id = @id AND m.event_id IN ({placeholders});
 				""";
@@ -230,7 +210,7 @@ partial class Streams {
 
 			using var reader = command.ExecuteReaderLogged(_logger);
 			while (reader.Read()) {
-				result.Add(new Guid((byte[])reader.GetValue(0)));
+				result.Add(new Guid((byte[])reader.GetValue(0)), (reader.GetInt64(1), reader.GetInt64(2)));
 			}
 		}
 
