@@ -213,6 +213,9 @@ API runs against **both backends** via thin shell projects; Postgres uses Testco
 `STREAMSTORE_PG_CONNECTION`. Tests are tiered (main / private / dedicated / long). Full details and the CI
 matrix: [`tests/README.md`](tests/README.md).
 
+Building needs the .NET 11 SDK, and the tests also need the .NET 10 runtime: they run on both frameworks. To run one,
+add `-p:LibTargetFrameworks=net11.0 -p:TestTargetFrameworks=net11.0`.
+
 ```bash
 # Main tier (merge gate), per backend
 dotnet test tests/API/Grpc.Sqlite

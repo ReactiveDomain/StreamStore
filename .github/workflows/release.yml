@@ -37,8 +37,7 @@ jobs:
           fetch-depth: 0  # MinVer needs full history
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'preview'
+          dotnet-version: '11.0.x'
       - run: dotnet pack -c Release -o ./nupkgs
       - run: dotnet nuget push ./nupkgs/*.nupkg --source https://nuget.pkg.github.com/ReactiveDomain/index.json --api-key ${{ secrets.GITHUB_TOKEN }} --skip-duplicate
       # Mirror the same nupkgs into the event-systems org so its consumers restore from a
