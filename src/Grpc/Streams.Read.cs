@@ -33,6 +33,13 @@ partial class Streams {
 		CaughtUp = new()
 	};
 
+	private const int MaxUnflushedResponses = 32;
+
+	// Only a flush waits for a slow client, so this is what bounds the memory a read of large events can hold.
+	private const int MaxUnflushedBytes = 64 * 1024;
+
+	private static readonly WriteOptions WithoutFlush = new(WriteFlags.BufferHint);
+
 	public override async Task Read(
 		ReadReq request,
 		IServerStreamWriter<ReadResp> responseStream,
@@ -51,8 +58,24 @@ partial class Streams {
 		var partition = ResolvePartition(context);
 		EnsurePartition(partition);
 
+		var isSubscription = countOptionsCase == CountOptionOneofCase.Subscription;
+		var unflushedResponses = 0;
+		var unflushedBytes = 0;
+
 		await foreach (var readResponse in Enumerate(streamOptionsCase, countOptionsCase, readDirection,
 						   filterOptionsCase, options, partition, context.CancellationToken)) {
+			// A subscription can wait indefinitely for its next event, so nothing may be held back from it. A read
+			// always ends, and that flushes whatever is left.
+			if (!isSubscription) {
+				unflushedBytes += readResponse.CalculateSize();
+				var flush = ++unflushedResponses == MaxUnflushedResponses || unflushedBytes >= MaxUnflushedBytes;
+				responseStream.WriteOptions = flush ? null : WithoutFlush;
+				if (flush) {
+					unflushedResponses = 0;
+					unflushedBytes = 0;
+				}
+			}
+
 			await responseStream.WriteAsync(readResponse, context.CancellationToken);
 		}
 	}
